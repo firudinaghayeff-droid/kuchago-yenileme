@@ -1,0 +1,9 @@
+// Written for very old browsers: says what to do when the WebView of this TV cannot draw the game.
+(function () {
+  var ok = false; try { new Function('a', 'return a?.b ?? 1'); ok = !!document.createElement('canvas').getContext('webgl2'); } catch (e) { ok = false; }
+  if (ok) return; window.stopped = true;
+  window.addEventListener('DOMContentLoaded', function () {
+    document.body.innerHTML = '<div style="position:fixed;top:0;left:0;right:0;bottom:0;background:#10263b;color:#fff;font:22px sans-serif;padding:8%;text-align:center"><h1>KuchaGo</h1><p>Bu cihazda "Android System WebView" köhnədir. Onu Google Play-də yenilə, sonra oyunu yenidən aç.</p><button id="upd" style="font-size:22px;padding:14px 26px">Play-də aç</button></div>';
+    var b = document.getElementById('upd'); b.onclick = function () { Native.update(); }; b.focus();
+  });
+})();

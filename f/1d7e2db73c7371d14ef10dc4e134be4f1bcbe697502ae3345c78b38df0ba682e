@@ -1,0 +1,65 @@
+'use strict';
+// Advertising boards beside the roads. The list below is all there is to change when a real sponsor comes:
+//   { image: 'sponsor.jpg' }                      a finished picture, twice as wide as high (1024 x 512 is best), put next to this file
+//   { name, line, back, ink, spot, draw }         or a board painted here
+// weight = how often it is shown compared with the others. All names here are invented: samples, not real companies.
+window.Ads = (() => {
+  const LIST = [
+    { name: 'LƏPƏ', line: 'dondurması', back: '#ff8fb8', ink: '#ffffff', spot: '#7a2348', draw: 'cone' },
+    { name: 'TƏKƏRÇİK', line: 'şinlər: yolu tutur', back: '#ffc93c', ink: '#10263b', spot: '#10263b', draw: 'tyre' },
+    { name: 'SƏNİN REKLAMIN', line: 'burada ola bilər', back: '#ffffff', ink: '#d3222a', spot: '#10263b', draw: 'arrow', weight: 2 },
+    { name: 'DALĞACIQ', line: 'akvapark', back: '#1f9bd1', ink: '#ffffff', spot: '#ffc93c', draw: 'wave' },
+    { name: 'XIRTXIRT', line: 'alma çipsi', back: '#2e9e3e', ink: '#ffffff', spot: '#d3222a', draw: 'apple' },
+    { name: 'GÖYÇƏK KİNO', line: 'hər şənbə nağıl', back: '#2a1f5c', ink: '#ffc93c', spot: '#ffffff', draw: 'star' },
+    { name: 'ROBOTAY', line: 'oyuncaq evi', back: '#e8641b', ink: '#ffffff', spot: '#10263b', draw: 'robot' },
+    { name: 'PEDALÇI', line: 'velosiped dükanı', back: '#dff3e4', ink: '#17603a', spot: '#e8641b', draw: 'bike' },
+  ];
+  const W = 512, H = 256, COLS = 2, ROWS = Math.ceil(LIST.length / COLS), order = LIST.flatMap((a, i) => Array(a.weight || 1).fill(i)), deal = order.map((v, i) => [v, (i * 7 + 3) % order.length]).sort((a, b) => a[1] - b[1]).map(v => v[0]);
+  const disc = (g, x, y, r, c) => { g.fillStyle = c; g.beginPath(); g.arc(x, y, r, 0, 7); g.fill(); }, ring = (g, x, y, r, w, c) => { g.strokeStyle = c; g.lineWidth = w; g.beginPath(); g.arc(x, y, r, 0, 7); g.stroke(); }, poly = (g, p, c) => { g.fillStyle = c; g.beginPath(); p.forEach((q, i) => g[i ? 'lineTo' : 'moveTo'](...q)); g.closePath(); g.fill(); };
+  const PICTURE = { // each in a square of 180, its middle at 0, 0
+    cone(g, a) { poly(g, [[-34, 0], [34, 0], [0, 84]], '#e0a458'); g.strokeStyle = '#b87a34'; g.lineWidth = 4; for (const k of [-20, 0, 20]) { g.beginPath(); g.moveTo(k - 14, 2); g.lineTo(k * .3 + 12, 52); g.moveTo(k + 14, 2); g.lineTo(k * .3 - 12, 52); g.stroke(); } disc(g, -20, -12, 32, '#fff4dc'); disc(g, 22, -12, 32, '#8a4b2c'); disc(g, 0, -46, 34, '#ffffff'); disc(g, 4, -82, 10, a.spot); },
+    tyre(g, a) { disc(g, 0, 0, 78, a.spot); for (let i = 0; i < 18; i++) { const t = i / 18 * 6.283; g.save(); g.rotate(t); g.fillStyle = a.back; g.fillRect(68, -4, 12, 7); g.restore(); } disc(g, 0, 0, 44, '#e9eef2'); for (let i = 0; i < 5; i++) { g.save(); g.rotate(i / 5 * 6.283); g.fillStyle = '#8b97a3'; g.fillRect(8, -8, 32, 16); g.restore(); } disc(g, 0, 0, 13, a.spot); },
+    arrow(g, a) { ring(g, 0, 0, 66, 12, a.spot); poly(g, [[-15, -42], [15, -42], [15, 4], [38, 4], [0, 46], [-38, 4], [-15, 4]], a.ink); },
+    wave(g, a) { disc(g, 34, -40, 28, a.spot); for (const [y, c] of [[0, '#bfe9fb'], [28, '#7fd0ef'], [56, '#ffffff']]) { g.fillStyle = c; g.beginPath(); g.moveTo(-84, y + 26); for (let x = -84; x <= 84; x += 6) g.lineTo(x, y + Math.sin((x + y) / 13) * 11); g.lineTo(84, y + 26); g.fill(); } },
+    apple(g, a) { disc(g, -24, 12, 48, a.spot); disc(g, 24, 12, 48, a.spot); g.fillStyle = '#6b4a2f'; g.fillRect(-5, -64, 10, 34); g.fillStyle = '#b8e07a'; g.beginPath(); g.ellipse(30, -52, 28, 13, -.5, 0, 7); g.fill(); g.fillStyle = '#ffffff70'; g.beginPath(); g.ellipse(-42, -4, 10, 20, .4, 0, 7); g.fill(); },
+    star(g, a) { const p = []; for (let i = 0; i < 10; i++) { const t = i / 10 * 6.283, r = i % 2 ? 32 : 76; p.push([Math.sin(t) * r, -Math.cos(t) * r]); } poly(g, p, a.ink); disc(g, -15, -6, 7, a.back); disc(g, 15, -6, 7, a.back); g.strokeStyle = a.back; g.lineWidth = 6; g.beginPath(); g.arc(0, 6, 18, .3, 2.84); g.stroke(); },
+    robot(g, a) { g.fillStyle = '#dfe7ee'; g.fillRect(-48, -46, 96, 66); g.fillRect(-36, 28, 72, 50); g.fillStyle = a.spot; g.fillRect(-62, -26, 12, 26); g.fillRect(50, -26, 12, 26); g.fillRect(-4, -72, 8, 26); disc(g, 0, -76, 10, '#ffc93c'); disc(g, -22, -18, 13, a.spot); disc(g, 22, -18, 13, a.spot); disc(g, -19, -21, 4, '#fff'); disc(g, 25, -21, 4, '#fff'); g.fillRect(-24, 4, 48, 7); disc(g, 0, 52, 11, '#d3222a'); },
+    bike(g, a) { ring(g, -44, 26, 34, 8, a.ink); ring(g, 44, 26, 34, 8, a.ink); g.strokeStyle = a.spot; g.lineWidth = 9; g.lineJoin = g.lineCap = 'round'; g.beginPath(); g.moveTo(-44, 26); g.lineTo(-18, -26); g.lineTo(32, -26); g.lineTo(2, 26); g.lineTo(-44, 26); g.moveTo(2, 26); g.lineTo(-22, -38); g.moveTo(44, 26); g.lineTo(28, -46); g.lineTo(50, -52); g.moveTo(-36, -40); g.lineTo(-10, -40); g.stroke(); },
+  };
+  let texture = null, mat = null;
+  function sheet() {
+    const c = document.createElement('canvas'); c.width = W * COLS; c.height = H * ROWS; const g = c.getContext('2d'), t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+    const paint = () => { LIST.forEach((a, i) => { const x = i % COLS * W, y = Math.floor(i / COLS) * H; g.save(); g.translate(x, y); g.beginPath(); g.rect(0, 0, W, H); g.clip();
+      if (a.loaded) g.drawImage(a.loaded, 0, 0, W, H); else {
+        g.fillStyle = a.back || '#dfe7ee'; g.fillRect(0, 0, W, H); if (a.name) { g.fillStyle = '#00000014'; g.beginPath(); g.moveTo(0, H); g.lineTo(200, 0); g.lineTo(0, 0); g.fill();
+          g.save(); g.translate(104, 128); PICTURE[a.draw](g, a); g.restore(); const fit = (s, size, most, style) => { do g.font = `${style} ${size--}px Montserrat, sans-serif`; while (g.measureText(s).width > most); }; g.textAlign = 'left'; g.textBaseline = 'middle';
+          g.fillStyle = a.ink; fit(a.name, 62, 296, 'italic 900'); g.fillText(a.name, 200, 108); g.fillStyle = a.spot === a.back ? a.ink : a.spot; fit(a.line, 34, 296, '800'); g.fillText(a.line, 202, 166); if (a.draw !== 'arrow') { g.globalAlpha = .7; g.font = '600 15px Montserrat, sans-serif'; g.textAlign = 'right'; g.fillStyle = a.ink; g.fillText('nümunə', W - 14, H - 16); } } }
+      g.restore(); }); t.needsUpdate = true; };
+    paint(); if (document.fonts) document.fonts.ready.then(paint);
+    for (const a of LIST) if (a.image) { const i = new Image(); i.onload = () => { a.loaded = i; paint(); }; i.src = a.image; }
+    return t;
+  }
+  /**
+   * Meshes for boards standing at list = [{x, y, z, yaw, size}]: z runs north, yaw is the way of a driver who reads the front.
+   * plain = the material of posts and frames. size = squares of the map that are drawn together.
+   */
+  function build(list, plain, size = 400) {
+    if (!mat) { texture = sheet(); mat = new THREE.MeshLambertMaterial({ map: texture, emissiveMap: texture, emissive: 0xffffff, emissiveIntensity: .35 }); }
+    const by = new Map(); list.forEach((a, i) => { const k = Math.floor(a.x / size) + ',' + Math.floor(a.z / size); (by.get(k) || by.set(k, []).get(k)).push([a, i]); });
+    const out = [], steel = [.24, .27, .31], light = [.62, .66, .7];
+    for (const l of by.values()) {
+      const P = [], N = [], C = [], p = [], n = [], u = [];
+      for (const [a, i] of l) {
+        const S = a.size || 1.3, s = Math.sin(-a.yaw), c = Math.cos(-a.yaw), at = (x, y, z) => [a.x + (x * c + z * s) * S, a.y + y * S, -a.z + (z * c - x * s) * S], dir = (x, y, z) => [x * c + z * s, y, -x * s + z * c];
+        const box = (x, y, z, w, h, d, col) => { for (const [nx, ny, nz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) { const A = nx ? [0, 1, 0] : ny ? [0, 0, 1] : [1, 0, 0], B = [ny * A[2] - nz * A[1], nz * A[0] - nx * A[2], nx * A[1] - ny * A[0]], q = (e, f) => at(x + (nx + A[0] * e + B[0] * f) * w / 2, y + (ny + A[1] * e + B[1] * f) * h / 2, z + (nz + A[2] * e + B[2] * f) * d / 2); for (const v of [q(-1, -1), q(1, -1), q(1, 1), q(-1, -1), q(1, 1), q(-1, 1)]) { P.push(...v); N.push(...dir(nx, ny, nz)); C.push(...col); } } };
+        box(0, 1.4, 0, .5, 4.8, .5, steel); box(0, 5.75, 0, 8.7, 4.5, .36, light); for (const x of [-3, 0, 3]) for (const q of [-1, 1]) { box(x, 8.1, q * .7, .09, .09, 1.2, steel); box(x, 8.05, q * 1.3, .5, .14, .24, steel); }
+        for (const q of [1, -1]) { const k = deal[(i * 2 + (q > 0 ? 0 : 5)) % deal.length], u0 = (k % COLS + .004) / COLS, u1 = (k % COLS + .996) / COLS, v1 = 1 - (Math.floor(k / COLS) + .006) / ROWS, v0 = 1 - (Math.floor(k / COLS) + .994) / ROWS;
+          for (const [x, y] of [[0, 0], [1, 0], [1, 1], [0, 0], [1, 1], [0, 1]]) { p.push(...at((x - .5) * 8.4 * q, 3.65 + y * 4.2, .2 * q)); n.push(...dir(0, 0, q)); u.push(x ? u1 : u0, y ? v1 : v0); } }
+      }
+      const make = (a, b, m, more) => { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(a, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(b, 3)); for (const k in more) g.setAttribute(...more[k]); const o = new THREE.Mesh(g, m); o.castShadow = true; return o; };
+      out.push(make(P, N, plain, [['color', new THREE.Float32BufferAttribute(C, 3)]]), make(p, n, mat, [['uv', new THREE.Float32BufferAttribute(u, 2)]]));
+    }
+    return out;
+  }
+  return { LIST, build };
+})();

@@ -1,0 +1,60 @@
+'use strict';
+// The inside of the car: dashboard, steering wheel and the driver's hands. Drawn over the picture with its own camera,
+// so it looks the same in every car. Axes are three.js: x right, y up, -z forward. Metres.
+window.Cockpit = function () {
+  const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(66, 1, .02, 10), all = new THREE.Group(); scene.add(all);
+  const sky = new THREE.HemisphereLight(0xffffff, 0x54504a, 2.2), sun = new THREE.DirectionalLight(0xfff0d8, 1.8); sun.position.set(-.6, 1.4, -.5); scene.add(sky, sun);
+  const mat = (color, shininess = 12) => new THREE.MeshPhongMaterial({ color, shininess, specular: 0x222222 }), dark = mat(0x22262c), black = mat(0x14171b, 40), skin = mat(0xe0a27c), sleeve = mat(0x2f6fd6), chrome = mat(0xb9c2ca, 90), paint = mat(0xd3222a, 70);
+  const put = (g, m, x, y, z, parent = all) => { const o = new THREE.Mesh(g, m); o.position.set(x, y, z); parent.add(o); return o; };
+  // the eye is at 0,0,0; the driver sits left, the middle of the car is at x = .36
+  const top = new THREE.Shape(); top.moveTo(0, 0); top.lineTo(0, .1); top.quadraticCurveTo(.02, .17, .12, .175); top.lineTo(.62, .11); top.lineTo(.62, 0); top.closePath();
+  const dash = new THREE.ExtrudeGeometry(top, { depth: 1.7, bevelEnabled: false, curveSegments: 5 }); dash.rotateY(Math.PI / 2); put(dash, dark, -.49, -.45, -.66);
+  put(new THREE.BoxGeometry(1.7, .3, .1), black, .36, -.53, -.7);
+  put(new THREE.BoxGeometry(.3, .17, .02), mat(0x0a2540, 90), .42, -.36, -.64).rotation.x = -.25; // screen in the middle
+  for (const x of [.27, .4, .53]) put(new THREE.CylinderGeometry(.022, .022, .02, 12), chrome, x, -.5, -.64).rotation.x = Math.PI / 2;
+  const hoodUp = put(new THREE.CylinderGeometry(.19, .21, .13, 20, 1, false, -Math.PI / 2, Math.PI), black, 0, -.25, -.72); hoodUp.rotation.x = Math.PI / 2; hoodUp.scale.z = .75; // over the dials
+  for (const x of [-.075, .075]) { put(new THREE.CylinderGeometry(.062, .062, .015, 20), mat(0x0d1116), x, -.235, -.66).rotation.x = Math.PI / 2; put(new THREE.TorusGeometry(.062, .006, 6, 24), chrome, x, -.235, -.652); }
+  const needles = [-.075, .075].map(x => { const g = new THREE.Group(); g.position.set(x, -.235, -.646); all.add(g); put(new THREE.BoxGeometry(.006, .05, .004), new THREE.MeshBasicMaterial({ color: 0xff5a36 }), 0, .023, 0, g); return g; });
+  // window frame: pillars, roof edge, mirror
+  const bar = (a, b, w, m) => { const A = new THREE.Vector3(...a), B = new THREE.Vector3(...b), o = put(new THREE.BoxGeometry(w, A.distanceTo(B), w * .7), m, 0, 0, 0); o.position.copy(A).lerp(B, .5); o.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), B.sub(A).normalize()); return o; };
+  bar([-.86, -.36, -.95], [-.62, .34, -.42], .045, dark); bar([1.58, -.36, -.95], [1.34, .34, -.42], .045, dark);
+  put(new THREE.BoxGeometry(1.9, .09, .2), dark, .36, .325, -.33);
+  put(new THREE.BoxGeometry(.24, .075, .025), black, .36, .2, -.42).rotation.y = -.25; const glass = put(new THREE.BoxGeometry(.215, .055, .004), mat(0x9fc4dc, 100), .357, .2, -.405); glass.rotation.y = -.25; bar([.36, .24, -.42], [.36, .3, -.38], .015, black);
+  // steering wheel with the hands holding it
+  const column = new THREE.Group(); column.position.set(0, -.245, -.53); column.rotation.x = -.42; all.add(column);
+  const wheel = new THREE.Group(); column.add(wheel); const R = .165;
+  put(new THREE.TorusGeometry(R, .017, 10, 36), black, 0, 0, 0, wheel); put(new THREE.CylinderGeometry(.048, .055, .035, 20), dark, 0, 0, 0, wheel).rotation.x = Math.PI / 2; put(new THREE.CylinderGeometry(.02, .02, .038, 16), paint, 0, 0, .002, wheel).rotation.x = Math.PI / 2;
+  for (const a of [0, Math.PI, -Math.PI / 2]) { const s = put(new THREE.BoxGeometry(R - .03, .028, .012), chrome, Math.cos(a) * R * .57, Math.sin(a) * R * .57, 0, wheel); s.rotation.z = a; }
+  put(new THREE.BoxGeometry(.026, .038, .038), mat(0xffc93c), 0, R, 0, wheel);
+  const arms = [-1, 1].map(q => {
+    const hand = new THREE.Group(), a = .28; hand.position.set(q * Math.cos(a) * R, Math.sin(a) * R, .006); hand.rotation.z = q * a; wheel.add(hand);
+    const palm = put(new THREE.SphereGeometry(.032, 12, 9), skin, q * .012, 0, .02, hand); palm.scale.set(.85, 1.25, .75);
+    for (let k = 0; k < 4; k++) { const f = put(new THREE.CapsuleGeometry(.0095, .03, 4, 8), skin, -q * .006, .03 - k * .02, .019, hand); f.rotation.z = Math.PI / 2; f.rotation.y = q * .5; }
+    const thumb = put(new THREE.CapsuleGeometry(.0105, .028, 4, 8), skin, -q * .02, .036, .014, hand); thumb.rotation.z = q * .9;
+    const cuff = new THREE.Mesh(new THREE.CylinderGeometry(.029, .046, 1, 12), sleeve), wrist = new THREE.Mesh(new THREE.CylinderGeometry(.021, .025, 1, 10), skin); all.add(cuff, wrist); return { hand, cuff, wrist, q, from: new THREE.Vector3(q * .34, -.6, -.12) };
+  });
+  // cracks in the windscreen
+  const cracks = new THREE.Group(); cracks.visible = false; all.add(cracks);
+  { const p = [], c = [.22, .02], rnd = k => { const v = Math.sin(k * 91.7) * 4375.5; return v - Math.floor(v); }, P = (a, r) => [c[0] + Math.cos(a) * r, c[1] + Math.sin(a) * r * .75, -.8]; const n = 13; let old = null;
+    for (let i = 0; i <= n; i++) { const a = i / n * 6.283 + rnd(i % n) * .3, ring = [.05, .13, .25, .42, .7].map((r, k) => P(a + (rnd(i % n * 7 + k) - .5) * .22, r * (.75 + .5 * rnd(i % n + k * 5)))); for (let k = 0; k < 4; k++) p.push(...ring[k], ...ring[k + 1]); p.push(...P(0, 0), ...ring[0]); if (old) for (const k of [0, 1, 2]) if (rnd(i * 3 + k) > .25) p.push(...old[k], ...ring[k]); old = ring; }
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); for (const [o, x] of [[.85, 0], [.4, .0022], [.4, -.0022]]) { const l = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0xf4fbff, transparent: true, opacity: o })); l.position.set(x, x, 0); cracks.add(l); } }
+  // wipers
+  const wipers = [-.3, .5].map(x => { const g = new THREE.Group(); g.position.set(x, -.24, -.8); all.add(g); put(new THREE.BoxGeometry(.5, .012, .012), black, .25, 0, 0, g); return g; }); let wipe = 0;
+  const A = new THREE.Vector3(), B = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0), limb = (m, a, b) => { m.position.copy(a).lerp(b, .5); m.scale.y = a.distanceTo(b); m.quaternion.setFromUnitVectors(up, B.copy(b).sub(a).normalize()); };
+  let turn = 0, sway = 0, nod = 0;
+  const wristAt = new THREE.Vector3(), mid = new THREE.Vector3();
+  return {
+    scene, camera,
+    /** s = steering -1..1, kmh, revs 0..1, side and push = accelerations, dark = 0 day .. 1 night, broken = windscreen */
+    update(dt, { s, kmh, revs, side, push, night, broken, color, aspect, wet }) {
+      wipe = wet > .15 || wipe % 6.283 > .15 ? wipe + dt * 5.2 : 0; for (const w of wipers) { w.rotation.z = .04 + 1.15 * (1 - Math.cos(wipe)); w.rotation.x = -.35; w.visible = wet > .15 || wipe > 0; }
+      const e = 1 - Math.exp(-14 * dt); turn += (-s * 1.5 - turn) * e; wheel.rotation.z = turn;
+      sway += (Math.max(-1, Math.min(1, side)) * .02 - sway) * e * .4; nod += (Math.max(-1, Math.min(1, push)) * .014 - nod) * e * .4; all.position.set(sway, nod - .5 * Math.abs(nod), 0);
+      needles[0].rotation.z = 2.1 - 4.2 * Math.min(1, revs); needles[1].rotation.z = 2.1 - 4.2 * Math.min(1, kmh / 300);
+      paint.color.setHex(color); cracks.visible = broken; sky.intensity = 2.2 - 1.5 * night; sun.intensity = 1.8 * (1 - night);
+      all.updateMatrixWorld(true);
+      for (const a of arms) { a.hand.getWorldPosition(A).sub(all.position); A.z += .012; wristAt.copy(A).lerp(a.from, .2); limb(a.wrist, A, wristAt); mid.copy(wristAt); limb(a.cuff, a.from, mid); }
+      if (camera.aspect !== aspect) { camera.aspect = aspect; camera.updateProjectionMatrix(); }
+    },
+  };
+};

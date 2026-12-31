@@ -1,0 +1,36 @@
+'use strict';
+// Only in the Android app: connects the page with the device (Native, see MainActivity.java) and with the remote control of a TV.
+if (!window.stopped) (() => {
+  const tv = Native.tv(), $ = id => document.getElementById(id), me = Math.random().toString(36).slice(2); window.DriveTV = tv;
+  // ---------- the link: the same small interface that the page uses in the browser ----------
+  let mine = {}, text = '', other = null, readAt = -1;
+  const read = () => { const t = performance.now(); if (t - readAt < 3) return; readAt = t; const s = Native.latest(); if (s === text) return; text = s; try { other = s ? JSON.parse(s) : null; } catch { other = null; } };
+  const room = { peers() { read(); return other ? [{ peer: 'other', isMe: true, sameTab: false, presence: other, updatedAt: Date.now() }] : []; }, presence: async p => { mine = { ...mine, ...p, from: me }; Native.send(JSON.stringify(mine)); }, onPeers() { }, on() { }, emit: async () => { } };
+  window.claude = { use: async name => name === 'room' ? room : null };
+  try { sessionStorage.setItem('dj-asked', '1'); } catch { /* no storage */ } // an app needs no permission for the sensor: the page listens at once
+  // ---------- tilt: when the WebView sends no sensor events, they are made from the accelerometer ----------
+  if (!tv) { let seen = false; const f = e => { if (e.beta != null && !e.made) seen = true; }; addEventListener('deviceorientation', f); setTimeout(() => { if (seen || !Native.gravity()) return; setInterval(() => { const [x, y, z] = Native.gravity().split(',').map(Number); const e = new Event('devicemotion'); e.accelerationIncludingGravity = { x, y, z }; dispatchEvent(e); }, 16); }, 2500); }
+  // ---------- which sheet is open, back button, remote control ----------
+  const open = () => ['home', ...[...document.querySelectorAll('.sheet')].map(x => x.id)].map($).find(x => x && !x.hidden) || null;
+  window.appBack = () => { const s = open(); if (!s) { $('menu').click(); return 'ok'; } if (s.id === 'home') return 'exit'; const b = { paused: 'resume', duo: 'closeDuo', garage: 'closeGarage', settings: 'closeSet', who: 'closeWho', places: 'closePlaces' }[s.id]; const e = s.id === 'remote' ? [...s.querySelectorAll('[data-back]')].find(x => x.getClientRects().length) : s.id === 'result' ? $('toHome') : b && $(b) || [...s.querySelectorAll('button')].pop(); if (e) e.click(); return 'ok'; };
+  window.appPause = () => { if (!open() && !document.body.classList.contains('phone')) $('menu').click(); };
+  const able = s => [...s.querySelectorAll('button,input,a')].filter(x => !x.disabled && x.getClientRects().length);
+  let last = null; const settle = () => { const s = open(); if (!tv || !s || s === last && s.contains(document.activeElement)) return; if (s !== last || !s.contains(document.activeElement)) { const l = able(s); if (!l.length || s.id === 'home' && $('roam').disabled) return; last = s; (s.querySelector('.wide,#roam,#again') && !s.querySelector('.wide,#roam,#again').disabled ? s.querySelector('.wide,#roam,#again') : l[0]).focus(); } }; if (tv) setInterval(settle, 250);
+  if (tv) addEventListener('keydown', e => {
+    const s = open(), k = e.key; if (!s) { last = null; if (k === 'Enter' || k === 'MediaPlayPause') { e.preventDefault(); e.stopImmediatePropagation(); $('menu').click(); } return; }
+    const d = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0] }[k]; if (!d) return; const a = document.activeElement; if (a && a.type === 'range' && d[0]) return; // left and right move a slider
+    e.preventDefault(); e.stopImmediatePropagation(); if (!a || !s.contains(a)) { settle(); return; } const r = a.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2; let best = null, low = 1e9;
+    for (const b of able(s)) { if (b === a) continue; const q = b.getBoundingClientRect(), dx = q.left + q.width / 2 - x, dy = q.top + q.height / 2 - y, on = dx * d[0] + dy * d[1], off = d[0] ? Math.max(0, Math.abs(dy) - (q.height + r.height) / 2 + 4) : Math.max(0, Math.abs(dx) - (q.width + r.width) / 2 + 4); if (on < 6) continue; const v = on + off * (d[0] ? 40 : 3); /* left and right stay in their row */ if (v < low) { low = v; best = b; } }
+    if (best) { best.focus(); best.scrollIntoView({ block: 'nearest' }); }
+  }, true);
+  // ---------- new versions come by themselves: they are fetched while somebody plays and start on the start page, when nobody is busy ----------
+  let calm = 0; const busy = () => { calm = performance.now(); }; for (const e of ['pointerdown', 'keydown', 'touchstart']) addEventListener(e, busy, true);
+  setInterval(() => { const r = $('roam'); if (r && !r.disabled && !window.steady) { window.steady = true; Native.ready(); } if (!window.steady) return; const s = open(), n = Native.news(); if (n && s && s.id === 'home' && performance.now() - calm > 4000) { calm = 1e12; $('hello').textContent = 'KuchaGo ' + n + ' versiyasına yenilənir…'; setTimeout(() => Native.renew(), 1200); } }, 2000);
+  // ---------- the start page: what this device is for ----------
+  addEventListener('DOMContentLoaded', () => {
+    document.body.classList.add('app'); if (tv) document.documentElement.classList.add('ontv'); const note = document.createElement('p'); note.id = 'pair'; $('go').prepend(note); const v = document.createElement('p'); v.id = 'ver'; v.textContent = 'KuchaGo ' + Native.version() + ' · özü yenilənir'; $('hello').parentNode.prepend(v);
+    if (tv) { $('hello').textContent = 'Telefonda KuchaGo-nu aç. “TV ilə oyna” düyməsini bas, oyunu telefondan seç. Eyni Wi-Fi kifayətdir.'; $('sense').hidden = true; $('openDuo').hidden = true; $('drive').onclick = () => $('beScreen2').click(); $('roam').onclick = () => $('beScreen').click(); }
+    else { $('openDuo').hidden = true; const b = document.createElement('button'); b.id = 'tvPlay'; b.hidden = true; b.onclick = () => $('beWheel').click(); note.after(b); }
+    setInterval(() => { const n = Native.peer(); if (tv) note.textContent = n ? 'Telefon qoşulub: ' + n : 'Telefon axtarılır…'; else { note.textContent = n ? '' : 'Televizor axtarılır… Tək telefonla da oynamaq olar.'; $('tvPlay').hidden = !n; $('tvPlay').textContent = 'TV ilə oyna: ' + n; } }, 500);
+  });
+})();

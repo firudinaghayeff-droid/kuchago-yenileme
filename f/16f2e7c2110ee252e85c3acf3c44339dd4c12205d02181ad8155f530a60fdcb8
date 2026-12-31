@@ -1,0 +1,72 @@
+'use strict';
+// Trees, bushes, grass and stones. Trunks and branches are built from numbers; the leaves are small cards with
+// pictures rendered in Blender (Tools/nature/make_leaves.py). Each kind has a full and a light version.
+window.Nature = (() => {
+  let seed = 1; const rnd = (a = 1, b) => { seed = seed * 16807 % 2147483647; const v = seed / 2147483647; return b === undefined ? v * a : a + v * (b - a); };
+  const rgb = h => { const c = new THREE.Color(h); return [c.r, c.g, c.b]; }, V = (x, y, z) => new THREE.Vector3(x, y, z);
+  const TILE = { broad: [0, 0], bare: [1, 0], spruce: [2, 0], palm: [3, 0], grass: [0, 1], bark: [1, 1], bush: [2, 1] };
+  function Build() {
+    const p = [], n = [], u = [], c = [], b = [], uv = (t, x, y) => { const [i, j] = TILE[t], e = .012; return [(i + e + x * (1 - 2 * e)) / 4, 1 - (j + 1 - e - y * (1 - 2 * e)) / 2]; };
+    const corner = (P, N, t, x, y, C, k) => { p.push(P.x, P.y, P.z); n.push(N.x, N.y, N.z); u.push(...uv(t, x, y)); c.push(...C); b.push(k); };
+    return {
+      /** A flat card. o: middle (or root) of the card, x / y: half vectors of its sides, N: function giving the normal at a point. */
+      card(t, o, x, y, C, N, k = 0) { const q = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([i, j]) => [o.clone().addScaledVector(x, i).addScaledVector(y, j), (i + 1) / 2, (j + 1) / 2]); for (const i of [0, 1, 2, 0, 2, 3]) corner(q[i][0], N(q[i][0]), t, q[i][1], q[i][2], Array.isArray(C) ? C : C(q[i][0]), k); },
+      quad(t, a, C, N, k = 0) { for (const i of [0, 1, 2, 0, 2, 3]) corner(a[i][0], N(a[i][0]), t, a[i][1], a[i][2], C, k); },
+      /** A branch or trunk through points [x, y, z, radius]. */
+      limb(l, sides, C, per = 1.6) { const ring = l.map(([x, y, z, r], i) => { const a = l[Math.max(0, i - 1)], d = l[Math.min(l.length - 1, i + 1)], w = V(d[0] - a[0], d[1] - a[1], d[2] - a[2]).normalize(), s = V(1, 0, 0).cross(w).normalize(), t = w.clone().cross(s); return Array.from({ length: sides + 1 }, (_, k) => { const g = k / sides * 6.2832, N = s.clone().multiplyScalar(Math.cos(g)).addScaledVector(t, Math.sin(g)); return [V(x, y, z).addScaledVector(N, r), N, k / sides]; }); });
+        for (let i = 0; i < l.length - 1; i++) for (let k = 0; k < sides; k++) { const q = [ring[i][k], ring[i][k + 1], ring[i + 1][k + 1], ring[i + 1][k]]; for (const e of [0, 1, 2, 0, 2, 3]) corner(q[e][0], q[e][1], 'bark', q[e][2], e === 2 || e === 3 ? Math.min(1, .9) : 0, C, 0); } },
+      done() { const g = new THREE.BufferGeometry(), f = (a, s) => new THREE.Float32BufferAttribute(a, s); g.setAttribute('position', f(p, 3)); g.setAttribute('normal', f(n, 3)); g.setAttribute('uv', f(u, 2)); g.setAttribute('color', f(c, 3)); g.setAttribute('bt', f(b, 1)); return g; },
+    };
+  }
+  const shade = (C, k) => C.map(v => v * k), any = () => V(rnd(-1, 1), rnd(-1, 1), rnd(-1, 1)).normalize();
+  const KIND = {
+    tree(B, light) { // a broad crown made of several rounded masses of leaves
+      const bark = rgb(0x8a745c), lean = rnd(-.25, .25), H = rnd(2.5, 3), top = V(lean, H, rnd(-.2, .2)); B.limb([[0, -.5, 0, .36], [0, .25, 0, .27], [lean * .5, H * .55, 0, .21], [top.x, H, top.z, .17]], light ? 4 : 8, bark);
+      const mass = [[0, 5.5, 0, 1.95]]; for (let i = 0; i < 6; i++) { const a = i / 6 * 6.283 + rnd(-.4, .4), r = rnd(1.35, 1.85); mass.push([Math.sin(a) * r, rnd(3.6, 5), Math.cos(a) * r, rnd(1.2, 1.6)]); }
+      if (!light) for (const m of mass) B.limb([[top.x * .8, H - .5, top.z * .8, .11], [m[0] * .5, (H + m[1]) / 2 - .2, m[2] * .5, .07], [m[0], m[1] + .3, m[2], .02]], 4, bark);
+      const mid = V(0, 4.4, 0), N = q => q.clone().sub(mid).multiply(V(1, 1.1, 1)).normalize().add(V(0, .25, 0)).normalize(), tone = [0x5b8446, 0x4f7a3e, 0x678e4e, 0x557d42].map(rgb);
+      for (const m of mass) for (let k = 0, K = [15, 9, 6][light]; k < K; k++) { const d = any(); d.y = d.y * .85 + .12; const o = V(m[0], m[1], m[2]).addScaledVector(d, m[3] * (light === 2 ? .6 : rnd(.45, .92))), x = any().cross(d).normalize(), f = d.clone().lerp(any(), .45).normalize(), y = f.clone().cross(x).normalize(), s = light ? m[3] * [0, .62, .74][light] : rnd(.62, .85); x.crossVectors(y, f).normalize(); const C = tone[Math.floor(rnd(4))]; B.card('broad', o, x.multiplyScalar(s), y.multiplyScalar(s), q => shade(C, Math.min(1.12, .42 + .5 * q.distanceTo(mid) / 2.6 + .09 * (q.y - 3.4))), N, 1); }
+    },
+    pine(B, light) { // whorls of drooping sprays round a straight stem
+      const bark = rgb(0x7a6048), H = 9.6; B.limb([[0, -.5, 0, .3], [0, .3, 0, .22], [0, H * .6, 0, .11], [0, H, 0, .015]], light ? 4 : 7, bark); const tone = [0x3f6e48, 0x4a7a50, 0x396442].map(rgb), L = [15, 13, 10][light];
+      for (let i = 0; i < L; i++) { const t = i / (L - 1), y = 1.35 + (H - 1.75) * t, r = 2.45 * Math.pow(1 - t, .82) + .32, n = light === 2 ? 5 : Math.round(7 - 2.5 * t), droop = .5 - .75 * t; for (let k = 0; k < n; k++) {
+        const a = k / n * 6.283 + i * 1.9 + rnd(-.25, .25), R = r * rnd(.86, 1.12), dir = V(Math.sin(a), 0, Math.cos(a)), side = V(dir.z, 0, -dir.x), C = shade(tone[Math.floor(rnd(3))], .62 + .5 * t), w = R * .56, at = (f, s, roll) => { const c = Math.cos(roll), q = Math.sin(roll); return V(0, y, 0).addScaledVector(dir, R * f).add(V(0, -droop * R * f * f * .7 + .12 * R * f, 0)).addScaledVector(side, w * s * c).add(V(0, w * s * q, 0)); };
+        const N = q => V(q.x, (q.y - y) * .4 + r * .55, q.z).normalize(), col = f => shade(C, .55 + .6 * f); for (const roll of light === 2 ? [(k + i) % 2 ? .5 : -.5] : [.42, -.42]) for (const [f, g] of light ? [[0, 1]] : [[0, .55], [.55, 1]]) B.quad('spruce', [[at(f, -1, roll), f, 0], [at(g, -1, roll), g, 0], [at(g, 1, roll), g, 1], [at(f, 1, roll), f, 1]], col((f + g) / 2), N);
+      } }
+      for (const a of [0, 1.57]) B.quad('spruce', [[V(-Math.cos(a) * .4, H - 1.1, -Math.sin(a) * .4), 0, 0], [V(-Math.cos(a) * .22, H + .35, -Math.sin(a) * .22), 1, 0], [V(Math.cos(a) * .22, H + .35, Math.sin(a) * .22), 1, 1], [V(Math.cos(a) * .4, H - 1.1, Math.sin(a) * .4), 0, 1]], tone[1], () => V(0, 1, 0));
+    },
+    palm(B, light) {
+      const bark = rgb(0xb09a78), bend = rnd(.5, 1.1), H = 7.4, stem = t => [bend * t * t, H * t, 0]; const l = [], K = light ? 4 : 9; for (let i = 0; i <= K; i++) { const t = i / K; l.push([...stem(t), (.27 - .11 * t) * (i === 0 ? 1.35 : 1)]); } l[0][1] = -.5; B.limb(l, light ? 4 : 8, bark);
+      const top = V(...stem(1)), tone = [0x5a8c4c, 0x4c7d44, 0x6a9a55].map(rgb), n = [15, 13, 10][light]; for (let k = 0; k < n; k++) { const a = k / n * 6.283 * (light === 2 ? 1 : 2.4) + rnd(-.2, .2), up = light === 2 ? .3 : .75 - k / n * 1.1, R = rnd(2.7, 3.3), dir = V(Math.sin(a), 0, Math.cos(a)), side = V(dir.z, 0, -dir.x), S = light ? 2 : 4, C = tone[k % 3], at = (f, s) => top.clone().addScaledVector(dir, R * f * (1 - .12 * f)).add(V(0, R * (up * f - (.55 + up * .5) * f * f) - Math.abs(s) * .16, 0)).addScaledVector(side, s * .62);
+        for (let i = 0; i < S; i++) { const f = i / S, g = (i + 1) / S; for (const [s, e, y0, y1] of light ? [[-1, 1, 0, 1]] : [[-1, 0, 0, .5], [0, 1, .5, 1]]) B.quad('palm', [[at(f, s), f, y0], [at(g, s), g, y0], [at(g, e), g, y1], [at(f, e), f, y1]], shade(C, .75 + .35 * g), q => V(q.x - top.x, 1.6, q.z).normalize()); } }
+    },
+    bush(B, light) { const tone = [0x57733f, 0x64804a, 0x4c683a].map(rgb), mid = V(0, .1, 0); for (let k = 0, K = [13, 9, 5][light]; k < K; k++) { const d = any(); d.y = Math.abs(d.y); const o = V(d.x * .55, .42 + d.y * .42, d.z * .55), x = any().cross(d).normalize(), y = d.clone().cross(x).normalize(), s = [0, .55, .72][light] || rnd(.42, .6), C = tone[k % 3]; B.card('bush', o, x.multiplyScalar(s), y.multiplyScalar(s), q => shade(C, .5 + .5 * Math.min(1.1, Math.max(0, q.y))), q => q.clone().sub(mid).normalize().add(V(0, .4, 0)).normalize(), 1); } },
+    grass(B, light) { const C = rgb(0x6d8a48); for (let k = 0, K = [3, 2, 2][light]; k < K; k++) { const a = k / K * 3.1416 + .3, x = V(Math.cos(a) * .55, 0, Math.sin(a) * .55); B.card('grass', V(0, .3, 0), x, V(0, .34, 0), q => shade(C, q.y > .2 ? 1.15 : .6), () => V(0, 1, 0)); } },
+  };
+  const made = new Map();
+  /** Geometry of a kind; variant 0.. gives different ones; light: 0 near, 1 middle, 2 far away. */
+  function make(kind, variant = 0, light = 0) { const k = kind + variant + light; if (!made.has(k)) { seed = 77 + variant * 1313 + kind.length * 91; for (let i = 0; i < 5; i++) rnd(); const B = Build(); KIND[kind](B, light); made.set(k, B.done()); } return made.get(k); }
+  /** A boulder: a lump of rock with flat breaks. */
+  function stone(variant) { const g = new THREE.IcosahedronGeometry(1, 2), p = g.attributes.position.array, c = new Float32Array(p.length), C = rgb(0x8d918a), h = (x, y, z) => { const v = Math.sin(x * 12.9 + y * 78.2 + z * 37.7 + variant * 5) * 43758.5; return v - Math.floor(v); }, cut = Array.from({ length: 9 }, (_, i) => { seed = 50 + variant * 77 + i * 991; rnd(); rnd(); return [any(), rnd(.62, .9)]; }); for (let i = 0; i < p.length; i += 3) { const q = V(p[i], p[i + 1], p[i + 2]); for (const [n, d] of cut) { const e = q.dot(n) - d; if (e > 0) q.addScaledVector(n, -e); } q.multiplyScalar(.94 + .1 * h(Math.round(p[i] * 50), Math.round(p[i + 1] * 50), Math.round(p[i + 2] * 50))); p[i] = q.x * 1.25; p[i + 1] = q.y * .8; p[i + 2] = q.z; c.set(C, i); } g.setAttribute('color', new THREE.BufferAttribute(c, 3)); g.deleteAttribute('uv'); g.computeVertexNormals(); return g; }
+  // ---------- houses (Tools/nature/make_houses.py) ----------
+  const PAL = [null, 0x18242c, 0xe9e6dc, null, 0x6b4a33, 0x8d8a80, 0x3a4046, 0xb59a78], WALLS = [0xe8dcc0, 0xd9b79c, 0xb9c9cf, 0xe6e2d6, 0xc8cfae], ROOFS = [0x9a4a36, 0x7a4a3a, 0x4d5964, 0x9c5a3e, 0x59624c];
+  /** A house out of houses.bin in one of five colours. Attribute mk = what it is made of, for the surface. */
+  function house(m, color) {
+    const n = m.mat.length, c = new Float32Array(n * 3), mk = new Float32Array(n), pos = new Float32Array(n * 3), pal = PAL.map((h, i) => rgb(h === null ? (i ? ROOFS : WALLS)[color % 5] : h)); for (let i = 0; i < n; i++) { const q = pal[m.mat[i]], a = m.mat[i] === 1 ? 1 : .42 + .62 * m.light[i]; mk[i] = m.mat[i]; for (let k = 0; k < 3; k++) { c[i * 3 + k] = q[k] * a; pos[i * 3 + k] = m.pos[i * 3 + k] * 2; } }
+    const b = new THREE.BufferGeometry(); b.setAttribute('position', new THREE.BufferAttribute(pos, 3)); b.setAttribute('normal', new THREE.BufferAttribute(m.nor, 3)); b.setAttribute('color', new THREE.BufferAttribute(c, 3)); b.setAttribute('mk', new THREE.BufferAttribute(mk, 1)); b.setIndex(new THREE.BufferAttribute(m.idx, 1)); return b.toNonIndexed(); // the colours of the seasons are painted triangle by triangle
+  }
+  /** Things standing together, near ones in full, far ones light. */
+  function forest(parent, items, material, size = 130) {
+    const areas = new Map(), groups = [], M = new THREE.Matrix4(), Q = new THREE.Quaternion(), P = V(0, 0, 0), S = V(0, 0, 0), up = V(0, 1, 0); for (const p of items) { const k = p.kind + p.v + Math.floor(p.x / size) + ',' + Math.floor(p.z / size); (areas.get(k) || areas.set(k, []).get(k)).push(p); }
+    for (const l of areas.values()) { const lod = [0, 1, 2].map(q => make(l[0].kind, l[0].v, q)), m = new THREE.InstancedMesh(lod[2], material, l.length); l.forEach((p, i) => m.setMatrixAt(i, M.compose(P.set(p.x, p.y || 0, -p.z), Q.setFromAxisAngle(up, p.r), S.set(p.s, p.s, p.s)))); m.castShadow = true; m.computeBoundingSphere(); parent.add(m); groups.push({ m, lod, x: m.boundingSphere.center.x, z: m.boundingSphere.center.z, r: m.boundingSphere.radius }); }
+    return { groups, update(c) { for (const g of groups) { const d = Math.hypot(g.x - c.x, g.z - c.z) - g.r, w = g.lod[d < 45 ? 0 : d < 170 ? 1 : 2]; if (g.m.geometry !== w) g.m.geometry = w; } } };
+  }
+  /** The mountains round a world, green at the foot, snow on the high ones. M: net of corners from World.rim(); scale, drop: for a smaller world without its own ground. */
+  function horizon(M, point, sea, move = 0) {
+    const W = World, mix = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t), p = [], c = [], green = rgb(0x6f8f58), rock = rgb(0x86888a), snow = rgb(0xf3f6f8), smooth = (a, b, v) => { v = Math.max(0, Math.min(1, (v - a) / (b - a))); return v * v * (3 - 2 * v); };
+    const G = M.y.map((l, j) => l.map((h, k) => { let [x, z] = point(j, k), y = h; if (move) { const f = (M.R0 + M.R[j] - move) / (M.R0 + M.R[j]); x *= f; z *= f; y = j ? Math.max(-.3, h) : -.3; if (z < -300 * f && !sea) y = Math.max(y, M.y[j][(k + (M.K >> 1)) % M.K]); } return [x, y, z, ...mix(mix(green, rock, smooth(38, 85, y + 25 * W.wave(x / 40, z / 40))), snow, smooth(150, 185, y + 40 * W.wave(x / 60 + 2, z / 60)))]; }));
+    for (let j = 0; j < G.length - 1; j++) for (let k = 0; k < M.K; k++) { const n = (k + 1) % M.K, a = G[j][k], b = G[j + 1][k], d = G[j + 1][n], e = G[j][n]; if (sea && Math.max(a[2], b[2], d[2], e[2]) < -640) continue; for (const v of [a, d, b, a, e, d]) { p.push(v[0], v[1], -v[2]); c.push(v[3], v[4], v[5]); } }
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(c, 3)); return g;
+  }
+  return { make, stone, house, forest, horizon, KIND, made };
+})();

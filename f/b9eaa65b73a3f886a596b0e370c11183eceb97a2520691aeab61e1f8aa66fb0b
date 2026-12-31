@@ -1,0 +1,41 @@
+'use strict';
+// Detailed cars (made by Tools/cars/make_cars.py with Blender) and animals that move with bones (Quaternius, CC0).
+window.Models = {
+  /** Reads cars.bin: name -> {pos, nor, mat, light, idx}. A name ending in ~ is the light version for cars far away. */
+  readCars(buffer, what = 'cars.bin') {
+    const d = new DataView(buffer), out = {}; if (d.getUint32(0, true) !== 0x31434a44) throw new Error(what); let o = 8;
+    for (let k = d.getUint32(4, true); k > 0; k--) {
+      const n = d.getUint8(o); let name = ''; for (let i = 0; i < n; i++) name += String.fromCharCode(d.getUint8(o + 1 + i)); o += 1 + n; o += -o & 3;
+      const v = d.getUint32(o, true), t = d.getUint32(o + 4, true); o += 8; const pos = new Float32Array(v * 3), nor = new Float32Array(v * 3), mat = new Uint8Array(v), light = new Float32Array(v);
+      for (let i = 0; i < v; i++, o += 12) { for (let a = 0; a < 3; a++) { const s = a === 2 ? -1 : 1; pos[i * 3 + a] = s * d.getInt16(o + a * 2, true) / 4096; nor[i * 3 + a] = s * d.getInt8(o + 6 + a) / 127; } if (Math.hypot(nor[i * 3], nor[i * 3 + 1], nor[i * 3 + 2]) < .3) { nor[i * 3] = nor[i * 3 + 2] = 0; nor[i * 3 + 1] = 1; } mat[i] = d.getUint8(o + 9); light[i] = d.getUint8(o + 10) / 255; }
+      const idx = new Uint16Array(t * 3); for (let i = 0; i < t * 3; i += 3, o += 6) { idx[i] = d.getUint16(o, true); idx[i + 1] = d.getUint16(o + 4, true); idx[i + 2] = d.getUint16(o + 2, true); } o += -o & 3; // z is mirrored for three.js, so the triangles turn round
+      out[name] = { pos, nor, mat, light, idx };
+    }
+    return out;
+  },
+  //        paint  glass     black     headlight tail      chrome    tyre      rim       stripe    amber
+  COLOURS: [null, 0x0a1018, 0x121417, 0xfff4dc, 0xc80c12, 0xd4d9de, 0x121314, 0x9aa1a8, 0xf0f0ec, 0xffa21a],
+  KIND: [1, 2, 0, 3, 3, 4, 0, 4, 1, 3], // what the paint shader does with it: 0 matt, 1 lacquer, 2 glass, 3 lamp, 4 metal
+  carGeometry(m, color) {
+    const n = m.mat.length, c = new Float32Array(n * 3), mk = new Float32Array(n), b = new THREE.BufferGeometry(), P = new THREE.Color(color === undefined ? 0x9aa1a8 : color), pal = this.COLOURS.map(h => h === null ? P : new THREE.Color(h));
+    if (P.r + P.g + P.b > 2) pal[8] = new THREE.Color(0x20262e); // a white car gets dark stripes
+    for (let i = 0; i < n; i++) { const q = pal[m.mat[i]], k = this.KIND[m.mat[i]], a = k === 3 ? 1 : m.light[i]; mk[i] = k; c[i * 3] = q.r * a; c[i * 3 + 1] = q.g * a; c[i * 3 + 2] = q.b * a; }
+    b.setAttribute('position', new THREE.BufferAttribute(m.pos, 3)); b.setAttribute('normal', new THREE.BufferAttribute(m.nor, 3)); b.setAttribute('color', new THREE.BufferAttribute(c, 3)); b.setAttribute('mk', new THREE.BufferAttribute(mk, 1)); b.setIndex(new THREE.BufferAttribute(m.idx, 1)); return b;
+  },
+  /** Builds one animal out of animals.json: {group, play(name, fade), step(dt)}. height in metres. */
+  animal(d, height, material) {
+    if (!d.geometry) {
+      const b = d.geometry = new THREE.BufferGeometry(), f = (k, n, A = Float32Array) => new THREE.BufferAttribute(new A(d[k]), n); b.setAttribute('position', f('pos', 3)); b.setAttribute('normal', f('nor', 3)); b.setAttribute('color', f('col', 3)); b.setAttribute('skinIndex', f('jn', 4, Uint16Array)); b.setAttribute('skinWeight', f('wt', 4)); b.setIndex(d.idx);
+      d.actions = {}; for (const k in d.clips) d.actions[k] = new THREE.AnimationClip(k, d.clips[k].len, d.clips[k].tr.map(([j, p, t, v]) => p === 'r' ? new THREE.QuaternionKeyframeTrack(`b${j}.quaternion`, t, v) : new THREE.VectorKeyframeTrack(`b${j}.position`, t, v)));
+      d.inverse = d.bones.map((_, i) => new THREE.Matrix4().fromArray(d.inv, i * 16));
+    }
+    const G = new THREE.Group(), body = new THREE.Group(), base = new THREE.Group(); G.add(body); body.add(base); if (d.top) { base.matrix.fromArray(d.top); base.matrix.decompose(base.position, base.quaternion, base.scale); }
+    const bones = d.bones.map((q, i) => { const b = new THREE.Bone(); b.name = 'b' + i; b.position.fromArray(q.t); b.quaternion.fromArray(q.q); b.scale.fromArray(q.s); return b; }); d.bones.forEach((q, i) => (q.p < 0 ? base : bones[q.p]).add(bones[i]));
+    const m = new THREE.SkinnedMesh(d.geometry, material); m.castShadow = true; m.frustumCulled = false; body.add(m); G.updateMatrixWorld(true); m.bind(new THREE.Skeleton(bones, d.inverse), new THREE.Matrix4());
+    const mix = new THREE.AnimationMixer(G), act = {}; for (const k in d.actions) act[k] = mix.clipAction(d.actions[k]);
+    act.idle.play(); mix.update(.01); G.updateMatrixWorld(true); m.skeleton.update();
+    if (!d.fit) { const v = new THREE.Vector3(), box = new THREE.Box3(); for (let i = 0; i < d.pos.length / 3; i += 3) { v.fromArray(d.pos, i * 3); m.applyBoneTransform(i, v); box.expandByPoint(v); } d.fit = { h: box.max.y - box.min.y, y: box.min.y, z: (box.max.z + box.min.z) / 2, x: (box.max.x + box.min.x) / 2 }; }
+    const s = height / d.fit.h; G.userData.scale = s; body.scale.setScalar(s); body.position.y = -d.fit.y * s; let now = 'idle';
+    return { group: G, mesh: m, get now() { return now; }, play(k, fade = .25, speed = 1) { if (k !== now) { act[k].reset().fadeIn(fade).play(); act[now].fadeOut(fade); now = k; } act[k].timeScale = speed; }, step(dt) { mix.update(dt); } };
+  },
+};

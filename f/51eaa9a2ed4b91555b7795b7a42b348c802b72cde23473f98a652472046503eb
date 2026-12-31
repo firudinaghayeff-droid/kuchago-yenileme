@@ -1,0 +1,9 @@
+@font-face{font-family:Montserrat;font-weight:600;font-style:normal;src:url(f600.woff2);unicode-range:U+0-FF,U+2000-206F}@font-face{font-family:Montserrat;font-weight:600;font-style:normal;src:url(f600e.woff2);unicode-range:U+100-24F,U+250-2AF,U+1E00-1EFF}
+@font-face{font-family:Montserrat;font-weight:800;font-style:normal;src:url(f800.woff2);unicode-range:U+0-FF,U+2000-206F}@font-face{font-family:Montserrat;font-weight:800;font-style:normal;src:url(f800e.woff2);unicode-range:U+100-24F,U+250-2AF,U+1E00-1EFF}
+@font-face{font-family:Montserrat;font-weight:900;font-style:italic;src:url(f900.woff2);unicode-range:U+0-FF,U+2000-206F}@font-face{font-family:Montserrat;font-weight:900;font-style:italic;src:url(f900e.woff2);unicode-range:U+100-24F,U+250-2AF,U+1E00-1EFF}
+body.app #pair{margin:0 0 8px;font-weight:800;min-height:0}#pair:empty{display:none}#tvPlay{background:#ffc93c;color:#10263b;width:100%;min-height:62px;font:italic 900 20px Montserrat,sans-serif;margin-bottom:10px}#tvPlay[hidden],body.app [hidden]{display:none!important}
+body.app button:focus-visible,body.app input:focus-visible{outline:5px solid #ffc93c;outline-offset:3px}body.app #tvPlay:focus-visible{outline-color:#fff}
+.ontv #stage{--l:30px;--r:30px;--t:22px;--b:22px}.ontv #home{flex-direction:row;align-items:flex-end;overflow:hidden}.ontv #home h1{font-size:72px}.ontv *{cursor:none!important}
+body.app #allow{display:none!important}
+.ontv #result h3,.ontv #result .pick,.ontv #saved,.ontv #tune{display:none}
+#home #ver{margin:0 0 4px;padding:0;background:none;font-size:12px;font-weight:600;color:#fff;text-shadow:0 1px 3px #10263b,0 0 2px #10263b}
