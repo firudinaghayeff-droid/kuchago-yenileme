@@ -1,0 +1,281 @@
+'use strict';
+// Real streets: reads vector tiles made from OpenStreetMap and turns them into roads and houses to drive between.
+// Data (c) OpenStreetMap contributors (ODbL), tiles by OpenFreeMap, schema by OpenMapTiles. No graphics in this file.
+(function (g) {
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v)), SOURCE = 'https://tiles.openfreemap.org/planet', FIND = 'https://nominatim.openstreetmap.org/search', Z = 14, NEAR = 760, FAR = 1400; // half the width of the piece that is built: a town, open country
+  // ---------- reading a tile (protocol buffers, Mapbox Vector Tile 2) ----------
+  function decode(bytes, wanted) {
+    const b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes), view = new DataView(b.buffer, b.byteOffset, b.byteLength), text = new TextDecoder(); let p = 0;
+    const num = () => { let v = 0, k = 1, c; do { c = b[p++]; v += (c & 127) * k; k *= 128; } while (c > 127); return v; }, zig = v => v % 2 ? -(v + 1) / 2 : v / 2;
+    const each = (end, f) => { while (p < end) { const t = num(), w = t & 7, id = t >>> 3; if (w === 2) { const n = num(), e = p + n; f(id, e); p = e; } else if (w === 0) f(id, 0, num()); else if (w === 5) { f(id, 0, view.getFloat32(p, true)); p += 4; } else if (w === 1) { f(id, 0, view.getFloat64(p, true)); p += 8; } else throw new Error('tile'); } };
+    const out = {};
+    each(b.length, (id, end) => { if (id !== 3) return;
+      const L = { name: '', extent: 4096, keys: [], values: [], raw: [] };
+      each(end, (id, e, v) => { if (id === 1) L.name = text.decode(b.subarray(p, e)); else if (id === 2) L.raw.push([p, e]); else if (id === 3) L.keys.push(text.decode(b.subarray(p, e))); else if (id === 5) L.extent = v; else if (id === 4) { let x = null; each(e, (id, e2, v2) => { x = id === 1 ? text.decode(b.subarray(p, e2)) : id === 6 ? zig(v2) : id === 7 ? !!v2 : v2; }); L.values.push(x); } });
+      if (!wanted.includes(L.name)) return;
+      const features = L.raw.map(([a, e]) => { const F = { type: 0, tags: {}, lines: [] }; p = a;
+        each(e, (id, e2, v) => { if (id === 3) F.type = v; else if (id === 2) while (p < e2) { const k = num(), w = num(); F.tags[L.keys[k]] = L.values[w]; } else if (id === 4) { let x = 0, y = 0, l = null; while (p < e2) { const c = num(), what = c & 7; for (let n = c >>> 3; n--;) { if (what === 7) { if (l && l.length) l.push(l[0].slice()); continue; } x += zig(num()); y += zig(num()); if (what === 1) F.lines.push(l = []); l.push([x, y]); } } } });
+        return F; });
+      out[L.name] = { extent: L.extent, features }; p = end;
+    });
+    return out;
+  }
+  // ---------- cutting to a rectangle ----------
+  function cutLine(l, x0, y0, x1, y1) {
+    const out = []; let now = null; for (let i = 0; i < l.length - 1; i++) { const [ax, ay] = l[i], [bx, by] = l[i + 1], dx = bx - ax, dy = by - ay; let t0 = 0, t1 = 1, ok = true;
+      for (const [d, q] of [[-dx, ax - x0], [dx, x1 - ax], [-dy, ay - y0], [dy, y1 - ay]]) { if (d === 0) { if (q < 0) ok = false; } else { const r = q / d; if (d < 0) t0 = Math.max(t0, r); else t1 = Math.min(t1, r); } }
+      if (!ok || t0 > t1) { now = null; continue; } const a = [ax + dx * t0, ay + dy * t0], b = [ax + dx * t1, ay + dy * t1]; if (!now || t0 > 0) out.push(now = [a]); now.push(b); if (t1 < 1) now = null; }
+    return out.filter(l => l.length > 1);
+  }
+  function cutRing(r, x0, y0, x1, y1) {
+    for (const [k, s, v] of [[0, 1, x0], [0, -1, x1], [1, 1, y0], [1, -1, y1]]) { const o = []; for (let i = 0; i < r.length; i++) { const a = r[i], b = r[(i + 1) % r.length], p = (a[k] - v) * s >= 0, q = (b[k] - v) * s >= 0; if (p) o.push(a); if (p !== q) { const t = (v - a[k]) / (b[k] - a[k]); o.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]); } } r = o; if (r.length < 3) return null; }
+    return r;
+  }
+  const area = r => { let s = 0; for (let i = 0; i < r.length; i++) { const a = r[i], b = r[(i + 1) % r.length]; s += a[0] * b[1] - b[0] * a[1]; } return s / 2; };
+  const inside = (r, x, z) => { let c = false; for (let i = 0, j = r.length - 1; i < r.length; j = i++) if ((r[i][1] > z) !== (r[j][1] > z) && x < (r[j][0] - r[i][0]) * (z - r[i][1]) / (r[j][1] - r[i][1]) + r[i][0]) c = !c; return c; };
+  // ---------- from tiles to metres round a place ----------
+  const spot = (lat, lon) => { const n = 2 ** Z, s = Math.sin(lat * Math.PI / 180); return { x: (lon + 180) / 360 * n, y: (.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * n, m: 40075016.686 * Math.cos(lat * Math.PI / 180) / n }; };
+  /** The piece round cx, cz (metres from the place at lat, lon, which stays the zero point however far somebody drives). */
+  function tilesFor(lat, lon, R = NEAR, cx = 0, cz = 0) { const c = spot(lat, lon), d = R / c.m, X = c.x + cx / c.m, Y = c.y - cz / c.m, out = []; for (let x = Math.floor(X - d); x <= Math.floor(X + d); x++) for (let y = Math.floor(Y - d); y <= Math.floor(Y + d); y++) out.push([x, y]); return out; }
+  const LAYERS = ['transportation', 'transportation_name', 'building', 'landcover', 'park', 'water', 'landuse', 'place', 'poi'];
+  const HALF = { motorway: 7.5, trunk: 7, primary: 6.4, secondary: 5.6, tertiary: 5, minor: 4, service: 3, track: 2.7 };
+  const latin = /^[A-Za-zÀ-ɏəƏ0-9 .'’`()\-–]+$/, called = t => [t['name:az'], t.name, t['name:latin'], t.name_int, t['name:en']].find(n => n && latin.test(n)) || t.name || '';
+  /** tiles: [[x, y, bytes]]. Everything in metres: x east, z north of the place. */
+  function read(tiles, lat, lon, R = NEAR, cx = 0, cz = 0) {
+    const c = spot(lat, lon), D = { R, cx, cz, roads: [], names: [], houses: [], green: [], water: [], homes: [], places: [], fuel: [] }, X0 = cx - R, X1 = cx + R, Z0 = cz - R, Z1 = cz + R;
+    for (const [tx, ty, bytes] of [...tiles].sort((a, b) => a[0] - b[0] || a[1] - b[1])) { const L = decode(bytes, LAYERS); for (const name in L) { const { extent: E, features } = L[name], at = p => [(tx + p[0] / E - c.x) * c.m, -(ty + p[1] / E - c.y) * c.m];
+      for (const f of features) { const t = f.tags;
+        if (name === 'transportation' || name === 'transportation_name') {
+          if (f.type !== 2) continue; const dirt = t.class === 'track' || t.surface === 'unpaved', cls = t.class === 'busway' ? 'service' : t.class; if (!HALF[cls] || t.brunnel === 'tunnel' || cls === 'service' && ['parking_aisle', 'driveway', 'drive-through'].includes(t.service)) continue; const label = t.name || t['name:latin'] || t.name_int; if (name === 'transportation_name' && !label) continue;
+          for (const l of f.lines) for (const k of cutLine(l, 0, 0, E, E)) for (const q of cutLine(k.map(at), X0, Z0, X1, Z1)) (name === 'transportation' ? D.roads : D.names).push(name === 'transportation' ? { pts: q, cls: cls === 'track' ? 'service' : cls, dirt, half: t.ramp ? 3.6 : HALF[cls] * (t.oneway && cls !== 'minor' && cls !== 'service' ? .8 : 1), oneway: t.oneway || 0, level: (t.layer || 0) + (t.brunnel === 'bridge' ? .5 : 0) } : { pts: q, name: String(label) });
+        } else if (name === 'poi') { if (f.type === 1 && t.class === 'fuel') { const p = at(f.lines[0][0]); if (p[0] > X0 + 30 && p[0] < X1 - 30 && p[1] > Z0 + 30 && p[1] < Z1 - 30 && !D.fuel.some(q => Math.hypot(q[0] - p[0], q[1] - p[1]) < 25)) D.fuel.push(p); }
+        } else if (name === 'place') { if (f.type === 1 && ['city', 'town', 'village', 'hamlet', 'suburb', 'quarter', 'neighbourhood'].includes(t.class)) { const p = at(f.lines[0][0]), n = called(t); if (n) D.places.push({ x: p[0], z: p[1], cls: t.class, name: n }); }
+        } else if (f.type === 3) { if (name === 'landuse' && t.class !== 'residential') continue; let last = null; for (const l of f.lines) { // y runs down in a tile: outer rings are positive there, yards inside a house negative
+          if (l.length < 4) continue; const yard = area(l) < 0; if (yard && !last) continue; if (!yard) last = null; const k = cutRing(l.slice(0, -1), 0, 0, E, E), r = k && cutRing(k.map(at), X0, Z0, X1, Z1); if (!r) continue; const A = Math.abs(area(r)); if (A < 12) continue;
+          if (yard) { if (A > 25) { if (area(r) > 0) r.reverse(); last.holes.push(r); } continue; } // a yard runs with the clock: its walls look inwards
+          if (area(r) < 0) r.reverse(); // now against the clock, seen from above
+          if (name === 'building') { if (!t.hide_3d) D.houses.push(last = { ring: r, holes: [], h: +t.render_height || 5, base: +t.render_min_height || 0, area: A }); }
+          else if (name === 'landuse') D.homes.push(r); else if (name === 'water') D.water.push(r); else if (name === 'park' || ['grass', 'wood', 'farmland'].includes(t.class)) D.green.push({ ring: r, wood: t.class === 'wood' }); } }
+      } } }
+    return D;
+  }
+  // ---------- fetching, with a store on the device: a place that was played once also works without internet ----------
+  let shelf = null; const open = () => shelf || (shelf = new Promise((ok, no) => { const r = indexedDB.open('drive-map', 1); r.onupgradeneeded = () => r.result.createObjectStore('t'); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); }));
+  const kept = async (k, v) => { try { const d = await open(); return await new Promise(ok => { const s = d.transaction('t', v ? 'readwrite' : 'readonly').objectStore('t'), r = v ? s.put(v, k) : s.get(k); r.onsuccess = () => ok(r.result); r.onerror = () => ok(null); }); } catch { return null; } };
+  const get = async (url, what, ms) => { const a = new AbortController(), t = setTimeout(() => a.abort(), ms); try { const r = await fetch(url, { signal: a.signal }); if (r.status === 404 || r.status === 204) return null; if (!r.ok) throw new Error('HTTP ' + r.status); return await r[what](); } finally { clearTimeout(t); } };
+  let form = null; async function tile(z, x, y) {
+    const key = z === Z ? x + '/' + y : z + '/' + x + '/' + y; let b = await kept(key); if (b) return b;
+    form = form || get(SOURCE, 'json', 15000).then(j => j.tiles[0]); form.catch(() => { form = null; }); const url = (await form).replace('{z}', z).replace('{x}', x).replace('{y}', y); b = await get(url, 'arrayBuffer', 30000); if (b && b.byteLength) kept(key, b); return b;
+  }
+  // reading a tile is the longest single step: a helper beside the game does it, so that the picture does not stop
+  let hand = null, calls = new Map(), count = 0; const helper = () => hand || (hand = (async () => { const text = await get(new URL('map.js', location.href).href, 'text', 8000), w = new Worker(URL.createObjectURL(new Blob([text + ';onmessage=e=>{const[n,a]=e.data;let v=null;try{v=RealMap.read(...a)}catch(x){}postMessage([n,v])}'], { type: 'text/javascript' }))); w.onmessage = e => { const f = calls.get(e.data[0]); calls.delete(e.data[0]); if (f) f(e.data[1]); }; w.onerror = () => { hand = Promise.resolve(null); for (const f of calls.values()) f(null); calls.clear(); }; return w; })().catch(() => null));
+  // ---------- hills: heights of the ground from open data (Terrain Tiles; SRTM and GMTED2010 courtesy of the U.S. Geological Survey) ----------
+  const RELIEF = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium', shots = new Map();
+  function raster(z, x, y) {
+    const key = 'e' + z + '/' + x + '/' + y; if (shots.has(key)) return shots.get(key); const p = (async () => {
+      let b = await kept(key); if (!b) { b = await get(`${RELIEF}/${z}/${x}/${y}.png`, 'arrayBuffer', 25000); if (!b) return null; kept(key, b); }
+      const m = await createImageBitmap(new Blob([b], { type: 'image/png' }), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' }), c = document.createElement('canvas'); c.width = c.height = 256; const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(m, 0, 0); return heights(g.getImageData(0, 0, 256, 256).data);
+    })(); shots.set(key, p); p.catch(() => shots.delete(key)); if (shots.size > 24) shots.delete(shots.keys().next().value); return p;
+  }
+  /** Metres from the colours of a picture; single wrong points (there are holes of -900 m) are taken from their neighbours. */
+  function heights(d) {
+    const N = 256, v = new Float32Array(N * N), o = new Float32Array(N * N); for (let i = 0; i < N * N; i++) v[i] = d[i * 4] * 256 + d[i * 4 + 1] + d[i * 4 + 2] / 256 - 32768;
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { const q = [v[y * N + Math.max(0, x - 3)], v[y * N + Math.min(N - 1, x + 3)], v[Math.max(0, y - 3) * N + x], v[Math.min(N - 1, y + 3) * N + x]].sort((a, b) => a - b), m = (q[1] + q[2]) / 2, h = v[y * N + x]; o[y * N + x] = Math.abs(h - m) > 35 ? m : h; } return o;
+  }
+  /** A smooth surface through a net of heights. */
+  function surface(G) {
+    const { x0, z0, s, n, h } = G; return (x, z) => { const u = (x - x0) / s, v = (z - z0) / s, i = clamp(Math.round(u), 1, n - 2), j = clamp(Math.round(v), 1, n - 2), a = clamp(u - i, -.5, .5), b = clamp(v - j, -.5, .5), p = [.5 * (.5 - a) ** 2, .75 - a * a, .5 * (.5 + a) ** 2], q = [.5 * (.5 - b) ** 2, .75 - b * b, .5 * (.5 + b) ** 2]; let y = 0; for (let k = -1; k < 2; k++) for (let l = -1; l < 2; l++) y += h[(j + l) * n + i + k] * p[k + 1] * q[l + 1]; return y; };
+  }
+  /** raw(x, z): metres above the sea, or a promise's result. The net always lies on the same places, so that pieces of the map fit together. */
+  const NET = 20; function* knit(raw, cx, cz, R) { const n = 2 * Math.ceil((R + 200) / NET) + 1, x0 = (Math.round(cx / NET) - (n - 1) / 2) * NET, z0 = (Math.round(cz / NET) - (n - 1) / 2) * NET, h = new Float32Array(n * n); for (let j = 0; j < n; j++) { if (!(j & 3)) yield; for (let i = 0; i < n; i++) h[j * n + i] = raw(x0 + i * NET, z0 + j * NET); } return { x0, z0, s: NET, n, h }; }
+  /** The ground round cx, cz: H(x, z) here, far(x, z) up to the mountains 13 km away, both above the place itself. */
+  async function relief(lat, lon, cx, cz, R, o) {
+    const run = o.slow ? it => slowly(it, o.hurry) : async it => finish(it), read = async (z, reach, soft) => {
+      const n = 2 ** z * 256, q = Math.sin(lat * Math.PI / 180), X = (lon + 180) / 360 * n, Y = (.5 - Math.log((1 + q) / (1 - q)) / (4 * Math.PI)) * n, m = 40075016.686 * Math.cos(lat * Math.PI / 180) / n, T = new Map(), x0 = Math.floor((X + (cx - reach) / m) / 256), x1 = Math.floor((X + (cx + reach) / m) / 256), y0 = Math.floor((Y - (cz + reach) / m) / 256), y1 = Math.floor((Y - (cz - reach) / m) / 256), all = []; for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) all.push(raster(z, x, y).then(v => T.set(x + y * 65536, v))); const u = X / 256 | 0, w = Y / 256 | 0; all.push(raster(z, u, w).then(v => T.set(u + w * 65536, v))); await Promise.all(all);
+      const at = (i, j) => { const t = T.get((i >> 8) + (j >> 8) * 65536); return t ? t[(j & 255) * 256 + (i & 255)] : 0; }, K = soft ? 3 : 1; return (x, z2) => { const a = X + x / m, b = Y - z2 / m, i = Math.floor(a), j = Math.floor(b); let sum = 0, all = 0; for (let k = -K + 1; k <= K; k++) for (let l = -K + 1; l <= K; l++) { const dx = i + k + .5 - a, dy = j + l + .5 - b, g = soft ? Math.exp(-(dx * dx + dy * dy) / 5) : Math.max(0, 1 - Math.abs(dx)) * Math.max(0, 1 - Math.abs(dy)) + 1e-6; sum += at(i + k, j + l) * g; all += g; } return sum / all; };
+    };
+    const [fine, wide] = await Promise.all([read(13, R + 330, true), read(10, 13500, false)]), zero = o.zero === undefined ? fine(0, 0) : o.zero, G = await run(knit((x, z) => fine(x, z) - zero, cx, cz, R)); return { H: surface(G), far: (x, z) => wide(x, z) - zero, zero, net: G };
+  }
+  const FLAT = { H: () => 0, far: null, zero: 0, net: null };
+  const aside = async a => { const w = await helper(); if (!w) return read(...a); const n = ++count, v = await new Promise(ok => { calls.set(n, ok); w.postMessage([n, a]); setTimeout(() => { if (calls.delete(n)) ok(null); }, 20000); }); return v || read(...a); };
+  /** o.cx, o.cz: the middle of the piece, metres from the place. o.slow: only a few milliseconds of work in every picture, for loading while somebody drives; o.hurry() says how many. */
+  async function load(lat, lon, o = {}) {
+    const cx = o.cx || 0, cz = o.cz || 0, piece = async R => { const out = []; await Promise.all(tilesFor(lat, lon, R, cx, cz).map(async ([x, y]) => { const b = await tile(Z, x, y); if (b && b.byteLength) out.push([x, y, b]); })); return (o.slow ? aside : (a => read(...a)))([out, lat, lon, R, cx, cz]); };
+    let D = await piece(NEAR); if (sparse(D)) D = await piece(FAR); let L = FLAT; if (!o.flat) try { L = await relief(lat, lon, cx, cz, D.R, o); } catch (e) { if (o.slow) throw e; console.warn('no hills', e); } D.land = L; return o.slow ? slowly(plan(D), o.hurry) : world(D);
+  }
+  const sparse = D => { let m = 0; for (const r of D.roads) for (let i = 1; i < r.pts.length; i++) m += Math.hypot(r.pts[i][0] - r.pts[i - 1][0], r.pts[i][1] - r.pts[i - 1][1]); const f = (D.R / NEAR) ** 2; return m < 17000 * f && D.houses.length < 420 * f; };
+  /** Work that is written in steps: all at once, or spread over many pictures. */
+  const finish = it => { let r; do r = it.next(); while (!r.done); return r.value; };
+  const slowly = (it, hurry) => new Promise((ok, no) => { let last = performance.now(); const go = () => { try { const t = performance.now(), most = Math.max(hurry ? hurry() : 4, Math.min(40, (t - last) * .2)); last = t; let r; do { r = it.next(); if (r.done) { ok(r.value); return; } } while (performance.now() - t < most); } catch (e) { no(e); return; } requestAnimationFrame(go); }; go(); });
+  /** Towns and villages round a place (about 25 km each way), for choosing one by its name. */
+  async function around(lat, lon) {
+    const z = 11, n = 2 ** z, s = spot(lat, lon), k = 2 ** (Z - z), X = Math.floor(s.x / k), Y = Math.floor(s.y / k), out = new Map();
+    await Promise.all([-1, 0, 1].flatMap(i => [-1, 0, 1].map(async j => { const b = await tile(z, X + i, Y + j); if (!b || !b.byteLength) return; const L = decode(b, ['place']).place; if (!L) return;
+      for (const f of L.features) { const name = called(f.tags); if (f.type !== 1 || !name || !['city', 'town', 'village', 'hamlet', 'suburb'].includes(f.tags.class)) continue; const [px, py] = f.lines[0][0], u = (X + i + px / L.extent) / n, v = (Y + j + py / L.extent) / n, la = Math.atan(Math.sinh(Math.PI * (1 - 2 * v))) * 180 / Math.PI, lo = u * 360 - 180, q = Math.hypot((la - lat) * 111.2, (lo - lon) * 111.2 * Math.cos(lat * Math.PI / 180)), o = out.get(name); if (q < 27 && (!o || q < o.far)) out.set(name, { name, lat: la, lon: lo, far: q, cls: f.tags.class }); } })));
+    return [...out.values()];
+  }
+  /** Places for a text; only ever called when somebody presses the button (rules of the free service). */
+  let asked = 0; async function find(q, land) { const w = asked + 1100 - Date.now(); if (w > 0) await new Promise(r => setTimeout(r, w)); asked = Date.now(); const l = await get(`${FIND}?format=jsonv2&limit=6&accept-language=az,tr,en${land ? '&countrycodes=' + land : ''}&q=${encodeURIComponent(q)}`, 'json', 15000) || []; return l.map(p => ({ lat: +p.lat, lon: +p.lon, name: p.name || p.display_name.split(',')[0], more: p.display_name.split(', ').slice(1).filter(s => !/^\d+$/.test(s)).slice(0, 3).join(', ') })); }
+
+  // ---------- the drivable world ----------
+  const CELL = 40, key = (x, z) => Math.floor(x / CELL) + ',' + Math.floor(z / CELL), put = (m, k, v) => (m.get(k) || m.set(k, []).get(k)).push(v);
+  const along = (m, x0, z0, x1, z1, v) => { for (let i = Math.floor(x0 / CELL); i <= Math.floor(x1 / CELL); i++) for (let j = Math.floor(z0 / CELL); j <= Math.floor(z1 / CELL); j++) put(m, i + ',' + j, v); };
+  const onto = (a, b, x, z) => { const dx = b[0] - a[0], dz = b[1] - a[1], q = dx * dx + dz * dz || 1e-9, t = clamp(((x - a[0]) * dx + (z - a[1]) * dz) / q, 0, 1), px = a[0] + dx * t, pz = a[1] + dz * t; return { t, x: px, z: pz, d: Math.hypot(x - px, z - pz) }; };
+  const world = D => finish(plan(D));
+  function* plan(D) {
+    const { R, cx, cz } = D, land = D.land || FLAT, H = land.H; let beat = 0; // yield: a place where the work may rest
+    // 1. all lines get a corner wherever another line ends on them or shares a corner, and are cut there
+    let lines = D.roads.map(r => ({ ...r, pts: r.pts.filter((p, i, l) => !i || Math.hypot(p[0] - l[i - 1][0], p[1] - l[i - 1][1]) > .3) })).filter(r => r.pts.length > 1);
+    const near = new Map(); for (const [k, l] of lines.entries()) { if (!(++beat & 15)) yield; l.pts.forEach((p, i) => { if (i) { const a = l.pts[i - 1]; along(near, Math.min(a[0], p[0]) - 2, Math.min(a[1], p[1]) - 2, Math.max(a[0], p[0]) + 2, Math.max(a[1], p[1]) + 2, [k, i - 1]); } }); }
+    const cuts = lines.map(() => new Map()), seen = new Map(); lines.forEach((l, k) => l.pts.forEach((p, i) => { const h = Math.round(p[0] * 2) + ',' + Math.round(p[1] * 2), o = seen.get(h); if (o === undefined) seen.set(h, [k, i]); else if (o[0] !== k || o[1] !== i) { cuts[k].set(i, p); cuts[o[0]].set(o[1], lines[o[0]].pts[o[1]]); } }));
+    for (const [k, l] of lines.entries()) { if (!(++beat & 15)) yield; for (const e of [0, l.pts.length - 1]) { const p = l.pts[e]; let best = null; for (const [q, i] of near.get(key(p[0], p[1])) || []) { if (q === k) continue; const o = onto(lines[q].pts[i], lines[q].pts[i + 1], p[0], p[1]); if (o.d < 1.6 && (!best || o.d < best.d)) best = { ...o, q, i }; } if (best) cuts[best.q].set(best.i + clamp(best.t, 0, 1), [best.x, best.z]); } }
+    // tiles leave out corners on straight lines, also those at a crossing: so lines that cross at the same level are cut where they cross
+    for (const [k, l] of lines.entries()) { if (!(++beat & 7)) yield; l.pts.forEach((p, i) => { if (!i) return; const a = l.pts[i - 1], done = new Set(); for (let u = Math.floor(Math.min(a[0], p[0]) / CELL); u <= Math.floor(Math.max(a[0], p[0]) / CELL); u++) for (let v = Math.floor(Math.min(a[1], p[1]) / CELL); v <= Math.floor(Math.max(a[1], p[1]) / CELL); v++) for (const [q, j] of near.get(u + ',' + v) || []) {
+      if (q <= k || done.has(q + '/' + j) || lines[q].level !== l.level) continue; done.add(q + '/' + j); const b = lines[q].pts[j], c = lines[q].pts[j + 1], dx = p[0] - a[0], dz = p[1] - a[1], ex = c[0] - b[0], ez = c[1] - b[1], D = dx * ez - dz * ex; if (Math.abs(D) < 1e-6) continue; const t = ((b[0] - a[0]) * ez - (b[1] - a[1]) * ex) / D, w = ((b[0] - a[0]) * dz - (b[1] - a[1]) * dx) / D; if (t < 0 || t > 1 || w < 0 || w > 1) continue;
+      const x = [a[0] + dx * t, a[1] + dz * t]; cuts[k].set(i - 1 + t, x); cuts[q].set(j + w, x); } }); }
+    const nodes = [], byPlace = new Map(), node = p => { const i = Math.round(p[0] / 2), j = Math.round(p[1] / 2); for (let a = -1; a < 2; a++) for (let b = -1; b < 2; b++) for (const n of byPlace.get((i + a) + ',' + (j + b)) || []) if (Math.hypot(n.x - p[0], n.z - p[1]) < 1.9) return n; const n = { x: p[0], z: p[1], id: nodes.length, out: [] }; nodes.push(n); put(byPlace, i + ',' + j, n); return n; };
+    const edges = []; for (const [k, l] of lines.entries()) { if (!(++beat & 15)) yield; const at = [...cuts[k].entries()].sort((a, b) => a[0] - b[0]); let now = [l.pts[0]]; const end = () => { if (now.length > 1) { const a = node(now[0]), b = node(now[now.length - 1]); let len = 0; for (let i = 1; i < now.length; i++) len += Math.hypot(now[i][0] - now[i - 1][0], now[i][1] - now[i - 1][1]); if (a !== b || len > 25) { now[0] = [a.x, a.z]; now[now.length - 1] = [b.x, b.z]; const e = { id: edges.length, a, b, pts: now, len, half: l.half, cls: l.cls, dirt: l.dirt, oneway: l.oneway, name: '' }; edges.push(e); a.out.push([e, 1]); b.out.push([e, -1]); } } };
+      let c = 0; for (let i = 0; i < l.pts.length; i++) { if (i) now.push(l.pts[i]); while (c < at.length && at[c][0] < i + 1) { const [t, p] = at[c++]; if (t > i) { now.push(p); } if (i || t > 0) { end(); now = [p]; } } } end(); } yield;
+    // 2. names of the streets, from the layer with the labels
+    const label = new Map(); D.names.forEach(l => l.pts.forEach((p, i) => { if (i) { const a = l.pts[i - 1]; along(label, Math.min(a[0], p[0]) - 8, Math.min(a[1], p[1]) - 8, Math.max(a[0], p[0]) + 8, Math.max(a[1], p[1]) + 8, [a, p, l.name]); } }));
+    yield; for (const e of edges) { if (!(++beat & 15)) yield; const m = e.pts[e.pts.length >> 1], n = e.pts[(e.pts.length >> 1) - 1], x = (m[0] + n[0]) / 2, z = (m[1] + n[1]) / 2; let d = 7; for (const [a, b, name] of label.get(key(x, z)) || []) { const o = onto(a, b, x, z); if (o.d < d) { d = o.d; e.name = name; } } }
+    // 3. houses: walls that stop a car. Many houses have no height in the map (5 m stands for unknown): then it follows from their size
+    const walls = new Map(), houses = D.houses.map((h, i) => { const v = Math.sin(h.ring[0][0] * 12.99 + h.ring[0][1] * 78.23) * 43758.5, k = v - Math.floor(v); let H = h.h; if (Math.abs(H - 5) < .3) H = h.area < 130 ? 4 + 2.5 * k : clamp(6 + Math.sqrt(h.area) * .42 + 5 * k, 6, 24); return { ...h, h: Math.max(3.2, H), k }; });
+    const wallUp = h => { for (const ring of [h.ring, ...(h.holes || [])]) ring.forEach((a, i) => { const b = ring[(i + 1) % ring.length], l = Math.hypot(b[0] - a[0], b[1] - a[1]); if (l < .05) return; along(walls, Math.min(a[0], b[0]) - 2, Math.min(a[1], b[1]) - 2, Math.max(a[0], b[0]) + 2, Math.max(a[1], b[1]) + 2, { a, b, nx: (b[1] - a[1]) / l, nz: -(b[0] - a[0]) / l }); }); };
+    for (const h of houses) { if (!(++beat & 31)) yield; if (h.base < 3) wallUp(h); }
+    // 4. a road between houses is never wider than the gap
+    for (const e of edges) { if (!(++beat & 7)) yield; const gaps = []; for (let i = 1; i < e.pts.length; i++) { const a = e.pts[i - 1], b = e.pts[i], l = Math.hypot(b[0] - a[0], b[1] - a[1]); for (let s = 2; s < l; s += 5) { const x = a[0] + (b[0] - a[0]) * s / l, z = a[1] + (b[1] - a[1]) * s / l; let d = 20; for (const w of walls.get(key(x, z)) || []) d = Math.min(d, onto(w.a, w.b, x, z).d); gaps.push(d); } } gaps.sort((a, b) => a - b); if (gaps.length) e.half = clamp(gaps[Math.floor(gaps.length * .12)] - .6, 2.5, e.half); }
+    const grid = new Map(); for (const e of edges) if (++beat & 15 || (yield, true)) for (let i = 1; i < e.pts.length; i++) { const a = e.pts[i - 1], b = e.pts[i], w = e.half + 14; along(grid, Math.min(a[0], b[0]) - w, Math.min(a[1], b[1]) - w, Math.max(a[0], b[0]) + w, Math.max(a[1], b[1]) + w, [e, i - 1]); }
+    /** The nearest road at x, z: d = metres beyond its edge, below 0 on it. */
+    function nearRoad(x, z) { let best = { d: 99, e: null }; for (const [e, i] of grid.get(key(x, z)) || []) { const o = onto(e.pts[i], e.pts[i + 1], x, z), d = o.d - e.half; if (d < best.d) best = { d, e, i, t: o.t, x: o.x, z: o.z }; } return best; }
+    /** Where a car that rolls straight on would go: corners from here on for so many metres. */
+    function ahead(e, i, dir, from, far) {
+      const out = [from]; let sum = 0, k = dir > 0 ? i + 1 : i; for (let n = 0; n < 200 && sum < far; n++) {
+        if (k < 0 || k >= e.pts.length) { const N = dir > 0 ? e.b : e.a, p = out[out.length - 1], q = out[out.length - 2] || [p[0], p[1] - 1], h = Math.atan2(p[0] - q[0], p[1] - q[1]); let best = null, low = 1.35; for (const [o, d] of N.out) { if (o === e || o.oneway === -d) continue; const u = d > 0 ? o.pts[1] : o.pts[o.pts.length - 2], w = Math.atan2(u[0] - N.x, u[1] - N.z) - h, t = Math.abs(Math.atan2(Math.sin(w), Math.cos(w))) + (o.cls === 'service' && e.cls !== 'service' ? .5 : 0) + (o.cls !== e.cls ? .1 : 0); if (t < low) { low = t; best = [o, d]; } } if (!best) return { pts: out, end: true, len: sum }; e = best[0]; dir = best[1]; k = dir > 0 ? 1 : e.pts.length - 2; continue; }
+        const p = out[out.length - 1], q = e.pts[k], l = Math.hypot(q[0] - p[0], q[1] - p[1]); k += dir; if (l < .4) continue; sum += l; out.push(q); }
+      return { pts: out, end: false, len: sum };
+    }
+    /** Help for the hands: steering along the street that the car is on, and the speed that the way ahead allows. */
+    function guide(c) {
+      const hx = Math.sin(c.yaw), hz = Math.cos(c.yaw); let best = null, low = 9; for (const [e, i] of grid.get(key(c.x, c.z)) || []) { const a = e.pts[i], b = e.pts[i + 1], o = onto(a, b, c.x, c.z); if (o.d > e.half + 4) continue; const l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, f = ((b[0] - a[0]) * hx + (b[1] - a[1]) * hz) / l; if (Math.abs(f) < .55) continue; const s = Math.max(0, o.d - e.half * .5) + (1 - Math.abs(f)) * 9 - (c.edge === e ? 1 : 0); if (s < low) { low = s; best = { e, i, o, f, ux: (b[0] - a[0]) / l * Math.sign(f), uz: (b[1] - a[1]) / l * Math.sign(f) }; } }
+      if (!best) { c.edge = null; return null; } c.edge = best.e; const v = Math.abs(c.v), W = ahead(best.e, best.i, Math.sign(best.f), [best.o.x, best.o.z], 130), P = W.pts, off = clamp((c.x - best.o.x) * best.uz - (c.z - best.o.z) * best.ux, -best.e.half + 1.4, best.e.half - 1.4);
+      let need = 6 + v * .42, tx = c.x + hx * 20, tz = c.z + hz * 20; for (let k = 1; k < P.length; k++) { const a = P[k - 1], b = P[k], l = Math.hypot(b[0] - a[0], b[1] - a[1]); if (need <= l || k === P.length - 1) { const t = need / l; tx = a[0] + (b[0] - a[0]) * t + (b[1] - a[1]) / l * off; tz = a[1] + (b[1] - a[1]) * t - (b[0] - a[0]) / l * off; break; } need -= l; }
+      let safe = 99, sum = 0; for (let k = 1; k < P.length; k++) { const a = P[k - 1], b = P[k], d = P[k + 1], l = Math.hypot(b[0] - a[0], b[1] - a[1]); sum += l; if (!d) break; const m = Math.hypot(d[0] - b[0], d[1] - b[1]); let t = Math.atan2(d[0] - b[0], d[1] - b[1]) - Math.atan2(b[0] - a[0], b[1] - a[1]); t = Math.abs(Math.atan2(Math.sin(t), Math.cos(t))); if (t > .06) safe = Math.min(safe, Math.sqrt(16 * clamp((l + m) / 2, 3, 16) / t + 13 * Math.max(0, sum - 5))); } if (W.end) safe = Math.min(safe, Math.sqrt(20 + 13 * Math.max(0, sum - 12)));
+      let t = Math.atan2(tx - c.x, tz - c.z) - c.yaw; t = Math.atan2(Math.sin(t), Math.cos(t)); return { safe, off, edge: best.e, steer: clamp(Math.atan(2 * c.cfg.base * Math.sin(t) / Math.max(3, Math.hypot(tx - c.x, tz - c.z))) * 180 / Math.PI / (c.cfg.max * Math.max(.12, 1 / (1 + c.v * c.v / c.cfg.fade))), -1, 1) };
+    }
+    // 5. where people live: areas and villages of the map. Many villages have streets on the map but no houses yet: there houses are added beside the streets.
+    // They are invented (marked "made"), always at the same places, and only where the map knows hardly any
+    const boxes = D.homes.map(r => ({ r, x0: Math.min(...r.map(p => p[0])), x1: Math.max(...r.map(p => p[0])), z0: Math.min(...r.map(p => p[1])), z1: Math.max(...r.map(p => p[1])) })), REACH = { city: 700, town: 700, village: 460, hamlet: 260, suburb: 450, quarter: 250, neighbourhood: 250 }, lived = (x, z) => D.places.some(p => Math.hypot(p.x - x, p.z - z) < REACH[p.cls]) || boxes.some(b => x > b.x0 && x < b.x1 && z > b.z0 && z < b.z1 && inside(b.r, x, z));
+    const crowd = new Map(), C2 = 150, known = (x, z) => { let n = 0; for (let i = -1; i < 2; i++) for (let j = -1; j < 2; j++) n += crowd.get(Math.floor(x / C2 + i) + ',' + Math.floor(z / C2 + j)) || 0; return n; }; for (const h of houses) { const k = Math.floor(h.ring[0][0] / C2) + ',' + Math.floor(h.ring[0][1] / C2); crowd.set(k, (crowd.get(k) || 0) + 1); }
+    let made = 0; const dice = (x, z, n) => { const v = Math.sin(Math.round(x) * 12.99 + Math.round(z) * 78.23 + n * 37.7) * 43758.5; return v - Math.floor(v); };
+    for (const e of edges) { const m = e.pts[e.pts.length >> 1]; e.town = known(m[0], m[1]) > 5 || lived(m[0], m[1]); if (!(++beat & 3)) yield; if (e.cls === 'service' || e.cls === 'motorway' || e.cls === 'trunk') continue;
+      for (let i = 1; i < e.pts.length; i++) { const a = e.pts[i - 1], b = e.pts[i], l = Math.hypot(b[0] - a[0], b[1] - a[1]), n = Math.floor(l / 23); if (l < 14) continue; const ux = (b[0] - a[0]) / l, uz = (b[1] - a[1]) / l;
+        for (let j = 0; j < Math.max(1, n) && made < 480; j++) for (const q of [-1, 1]) { const s = (j + .5) * l / Math.max(1, n), x0 = a[0] + ux * s, z0 = a[1] + uz * s, k = dice(x0, z0, q); if (k < .2 || !lived(x0, z0) || known(x0, z0) > 9) continue;
+          const w = 4.4 + dice(x0, z0, q + 5) * 2, d = 3.6 + dice(x0, z0, q + 7) * 1.4, off = e.half + 5 + dice(x0, z0, q + 9) * 5 + d, x = x0 + uz * q * off, z = z0 - ux * q * off, ring = [[-w, -d], [w, -d], [w, d], [-w, d]].map(([f, g]) => [x + ux * f + uz * g, z + uz * f - ux * g]);
+          if (Math.abs(x - cx) > R - 12 || Math.abs(z - cz) > R - 12 || [[x, z], ...ring].some(([px, pz]) => nearRoad(px, pz).d < 2.4 || (walls.get(key(px, pz)) || []).some(v => onto(v.a, v.b, px, pz).d < 3.5) || D.water.some(r => inside(r, px, pz))) || houses.some(h => Math.abs(h.ring[0][0] - x) < 60 && Math.abs(h.ring[0][1] - z) < 60 && inside(h.ring, x, z))) continue;
+          if (area(ring) < 0) ring.reverse(); const h = { ring, holes: [], h: dice(x0, z0, q + 11) < .78 ? 3.3 : 6.3, base: 0, area: 4 * w * d, k: dice(x0, z0, q + 13), made: true }; made++; houses.push(h); wallUp(h); } } }
+    // small houses with four corners get a roof with a ridge
+    for (const h of houses) h.ridge = h.ring.length === 4 && !h.holes.length && h.base < 3 && h.h < 9 && h.area > 30 && h.area < 320; yield;
+    /** The end of a street, or one that meets another one crosswise: turns round, or into the street on the side that the hands (want: -1..1) or the road ask for. */
+    function corner(c, want) {
+      const wrap = a => Math.atan2(Math.sin(a), Math.cos(a)); let u = c.bend; if (u) {
+        u.t--; const left = wrap(u.yaw - c.yaw); if (u.t < 0 || Math.abs(left) < (u.x === undefined ? .7 : .3) || c.rev || c.back) { c.bend = null; c.bendAt = 60; return null; }
+        if (u.x === undefined) return { steer: u.dir, safe: 5 }; const t = wrap(Math.atan2(u.x - c.x, u.z - c.z) - c.yaw), far = Math.hypot(u.x - c.x, u.z - c.z); return { steer: clamp((far < 4 ? left : t) * 1.9, -1, 1), safe: 6.5 };
+      }
+      if (c.bendAt > 0) { c.bendAt--; return null; } const n = nearRoad(c.x, c.z); if (!n.e || n.d > .5 || Math.abs(c.v) < 1.5) return null; const e = n.e, a = e.pts[n.i], b = e.pts[n.i + 1], f = Math.sign((b[0] - a[0]) * Math.sin(c.yaw) + (b[1] - a[1]) * Math.cos(c.yaw)) || 1, W = ahead(e, n.i, f, [n.x, n.z], 16); if (!W.end) return null;
+      const P = W.pts, p = P[P.length - 1], q = P[P.length - 2] || [n.x, n.z], h = P.length > 1 ? Math.atan2(p[0] - q[0], p[1] - q[1]) : c.yaw; if (Math.abs(wrap(h - c.yaw)) > .7) return null; let N = null; for (const v of byPlaceAt(p[0], p[1])) N = v;
+      const out = N ? N.out.map(([o, d]) => { const v = d > 0 ? o.pts[1] : o.pts[o.pts.length - 2], w = Math.atan2(v[0] - N.x, v[1] - N.z); return { o, d, w, t: wrap(w - h) }; }).filter(v => Math.abs(v.t) < 2.5 && v.o.oneway !== -v.d) : [];
+      if (!out.length) { if (W.len > 5 + e.half * .3) return null; const off = (c.x - n.x) * Math.cos(c.yaw) - (c.z - n.z) * Math.sin(c.yaw); c.bend = { dir: off > 0 ? -1 : 1, yaw: c.yaw + Math.PI, t: 330 }; return { steer: c.bend.dir, safe: 5 }; }
+      if (W.len > 7 + e.half * .4) return null; const g = out.sort((x, y) => (Math.abs(x.t) - .6 * x.t * (want || 0)) - (Math.abs(y.t) - .6 * y.t * (want || 0)))[0], ux = Math.sin(g.w), uz = Math.cos(g.w), lane = Math.min(g.o.half * .4, 2.2); c.bend = { x: N.x + ux * 9 + uz * lane, z: N.z + uz * 9 - ux * lane, yaw: g.w, t: 240 }; return { steer: 0, safe: 6.5 };
+    }
+    const byPlaceAt = (x, z) => { const i = Math.round(x / 2), j = Math.round(z / 2), l = []; for (let a = -1; a < 2; a++) for (let b = -1; b < 2; b++) for (const n of byPlace.get((i + a) + ',' + (j + b)) || []) if (Math.hypot(n.x - x, n.z - z) < 1.9) l.push(n); return l; };
+    /** Beside all streets, for example after the end of one: the steering that leads back to the nearest one, along the way the car looks. */
+    function homeward(c) {
+      c.seek = (c.seek || 0) - 1; if (c.seek <= 0 || !c.aim) { c.seek = 20; const s = startAt(c.x, c.z); if (!s) return null; const n = s.on, f = Math.sin(c.yaw) * n.ux + Math.cos(c.yaw) * n.uz >= 0 ? 1 : -1, q = 7 + n.d * .5; c.aim = [n.x + n.ux * f * q, n.z + n.uz * f * q]; }
+      let t = Math.atan2(c.aim[0] - c.x, c.aim[1] - c.z) - c.yaw; t = Math.atan2(Math.sin(t), Math.cos(t)); return { steer: clamp(t * 1.6, -1, 1), safe: 9 + 9 * Math.max(0, 1 - Math.abs(t)) };
+    }
+    const plots = new Map(); for (const h of houses) if (h.base < 3) { const xs = h.ring.map(p => p[0]), zs = h.ring.map(p => p[1]); along(plots, Math.min(...xs), Math.min(...zs), Math.max(...xs), Math.max(...zs), h); }
+    // 6. walls of the yards, as in most villages and suburbs here: beside small streets with small houses behind
+    const fences = [], small = (x, z) => (plots.get(key(x, z)) || []).some(h => h.area < 330 && h.h < 9 && inside(h.ring, x, z)), CUT = 6.5;
+    for (const e of edges) { if (!(++beat & 3)) yield; if (!e.town || !['minor', 'tertiary', 'service'].includes(e.cls) || e.dirt && e.cls === 'service') continue;
+      for (let i = 1; i < e.pts.length; i++) { const a = e.pts[i - 1], b = e.pts[i], l = Math.hypot(b[0] - a[0], b[1] - a[1]), n = Math.round(l / CUT); if (!n) continue; const ux = (b[0] - a[0]) / l, uz = (b[1] - a[1]) / l;
+        for (const q of [-1, 1]) for (let j = 0; j < n && fences.length < 900; j++) { const w = l / n, off = e.half + (e.cls === 'service' ? 1.2 : 2.4), at = (s, o) => [a[0] + ux * s + uz * q * o, a[1] + uz * s - ux * q * o], p = at(j * w, off), r = at((j + 1) * w, off), m = at((j + .5) * w, off); if (dice(m[0], m[1], 21) < .06) continue;
+          let behind = false; for (let d = 4; d < 24 && !behind; d += 4) for (const t of [0, -8, 8]) { const y = at((j + .5) * w + t, off + d); if (small(y[0], y[1])) { behind = true; break; } } if (!behind) continue;
+          if ([p, r, m].some(v => nearRoad(v[0], v[1]).d < (e.cls === 'service' ? 1.1 : 2.2) || (walls.get(key(v[0], v[1])) || []).some(x => !x.fence && onto(x.a, x.b, v[0], v[1]).d < .9) || (plots.get(key(v[0], v[1])) || []).some(h => inside(h.ring, v[0], v[1])))) continue;
+          fences.push({ a: p, b: r, q, nx: -uz * q, nz: ux * q, gate: dice(m[0], m[1], 22) < .3, k: dice(Math.round(m[0] / 40) * 40, Math.round(m[1] / 40) * 40, 23) });
+          for (const [f, g, x, z] of [[p, r, -uz * q, ux * q], [r, p, uz * q, -ux * q]]) along(walls, Math.min(p[0], r[0]) - 2, Math.min(p[1], r[1]) - 2, Math.max(p[0], r[0]) + 2, Math.max(p[1], r[1]) + 2, { a: f, b: g, nx: x, nz: z, fence: true }); } } }
+    // 7. petrol stations where the map has them, turned to the nearest street; and places for boards: beside bigger streets, on tall houses, at the stations
+    const stations = [], street = (e, x, z) => e.name || e.cls + Math.round(x / 1500) + ',' + Math.round(z / 1500), taken = (x, z, r) => (plots.get(key(x, z)) || []).some(h => inside(h.ring, x, z)) || (walls.get(key(x, z)) || []).some(w => onto(w.a, w.b, x, z).d < r);
+    for (const [x, z] of D.fuel) { const s = startAt(x, z); if (!s || s.on.d > 60) continue; const { ux, uz } = s.on, side = (x - s.on.x) * uz - (z - s.on.z) * ux >= 0 ? 1 : -1, nx = uz * side, nz = -ux * side, off = Math.max(s.on.d, s.edge.half + 11), X = s.on.x + nx * off, Z = s.on.z + nz * off, spots = [[0, 0], [-9, -5], [9, -5], [9, 5], [-9, 5]].map(([a, b]) => [X + ux * a + nx * b, Z + uz * a + nz * b]); if (spots.some(p => nearRoad(p[0], p[1]).d < 1.2 || taken(p[0], p[1], .5))) continue; stations.push({ x: X, z: Z, ux, uz, nx, nz, edge: s.edge, front: [s.on.x + nx * (s.edge.half + 3.4) - ux * 12, s.on.z + nz * (s.edge.half + 3.4) - uz * 12] }); }
+    const signs = [], offers = [], land0 = (land.zero || 0), terrain = (x, z, e) => land0 + H(x, z) > 900 ? 'mountain' : known(x, z) > 9 && e.town ? 'city' : e.town ? 'village' : 'country';
+    for (const e of edges) { if (!(++beat & 7)) yield; const big = ['motorway', 'trunk', 'primary', 'secondary', 'tertiary'].includes(e.cls); if (e.dirt || e.cls === 'service' || !big && !e.town) continue;
+      for (let i = 1; i < e.pts.length; i++) { const a = e.pts[i - 1], b = e.pts[i], l = Math.hypot(b[0] - a[0], b[1] - a[1]), n = Math.max(1, Math.floor(l / 90)); if (l < 44) continue; const ux = (b[0] - a[0]) / l, uz = (b[1] - a[1]) / l;
+        for (let j = 0; j < n; j++) { const s = (j + .5) * l / n, x0 = a[0] + ux * s, z0 = a[1] + uz * s, k = dice(x0, z0, 31); if (!big && k < .75) continue; const wide = ['motorway', 'trunk'].includes(e.cls) || e.cls === 'primary' && !e.town, type = wide ? 'premium' : e.town ? 'city' : 'road', size = { premium: 1.43, road: .95, city: .55 }[type], off = e.half + { premium: 11, road: 7.5, city: 3.1 }[type];
+          for (const q of k * 10 % 1 < .5 ? [1, -1] : [-1, 1]) { const x = x0 + uz * q * off, z = z0 - ux * q * off, w = 4.3 * size, E = [[x, z], [x + uz * w, z - ux * w], [x - uz * w, z + ux * w]]; if (E.some(p => nearRoad(p[0], p[1]).d < (type === 'city' ? .5 : 2.5) || taken(p[0], p[1], 1)) || D.water.some(r => inside(r, x, z)) || Math.max(Math.abs(x - cx), Math.abs(z - cz)) > R - 25) continue;
+            offers.push({ k: k + (big ? 1 : 0), type, size, x, z, yaw: (q > 0 ? Math.atan2(ux, uz) : Math.atan2(-ux, -uz)) + .2, street: street(e, x, z), terrain: terrain(x, z, e) }); break; } } } }
+    for (const h of houses) { if (!(++beat & 15)) yield; if (h.h < 13 || h.base > 1 || h.k > .45) continue; const c = area(h.ring); let best = null; h.ring.forEach((a, i) => { const b = h.ring[(i + 1) % h.ring.length], l = Math.hypot(b[0] - a[0], b[1] - a[1]); if (l < 11.5 || best) return; const nx = (b[1] - a[1]) / l, nz = -(b[0] - a[0]) / l, x = (a[0] + b[0]) / 2 + nx * 1.4, z = (a[1] + b[1]) / 2 + nz * 1.4, r = nearRoad(x + nx * 4, z + nz * 4); if (r.e && r.d < 9 && ['primary', 'secondary', 'tertiary', 'trunk'].includes(r.e.cls)) best = { k: 1.5 + h.k, type: h.k * 37 % 1 < .35 ? 'led' : 'premium', size: Math.min(1.1, (l - 2) / 8.9), wall: true, up: Math.min(h.h - 3.6, 9.5), x, z, yaw: Math.atan2(-nx, -nz), street: street(r.e, x, z), terrain: 'city' }; }); if (best) offers.push(best); }
+    for (const s of stations) offers.push({ k: 3, type: 'gas', size: .6, x: s.front[0], z: s.front[1], yaw: Math.atan2(s.ux, s.uz) * 1 + (s.nx * s.uz - s.nz * s.ux > 0 ? 0 : Math.PI), street: street(s.edge, s.x, s.z), terrain: terrain(s.x, s.z, s.edge) });
+    // three or four in a kilometre at the most; where two are too close the one with the higher number stays, always the same one
+    for (const o of offers.sort((a, b) => b.k - a.k)) if (!signs.some(p => Math.hypot(p.x - o.x, p.z - o.z) < (o.type === 'gas' ? 60 : 240))) { o.id = o.type + Math.round(o.x) + ',' + Math.round(o.z); o.y = H(o.x, o.z) - .2; signs.push(o); }
+    /** Height of the house at x, z above the ground, 0 = none: for the question whether something can be seen. */
+    const roof = (x, z) => { let y = 0; for (const h of plots.get(key(x, z)) || []) if (h.h > y && inside(h.ring, x, z)) y = h.h + (h.ridge ? 1.5 : 0); return y; };
+    /** Is x, z inside a house? For the camera. */
+    const within = (x, z) => (plots.get(key(x, z)) || []).some(h => inside(h.ring, x, z) && !(h.holes || []).some(r => inside(r, x, z)));
+    const posts = new Map(), stop = (x, z, r) => along(posts, x - 2, z - 2, x + 2, z + 2, [x, z, r]);
+    /** A wall at x, z for a circle of radius r: the way out, or null. The asphalt itself is always free. */
+    function contact(x, z, r) {
+      let best = null; for (const w of walls.get(key(x, z)) || []) { const o = onto(w.a, w.b, x, z); if (o.d >= r + 1.6) continue; const s = (x - o.x) * w.nx + (z - o.z) * w.nz, corner = o.t <= 0 || o.t >= 1; let pen, nx = w.nx, nz = w.nz; if (corner && s > 0) { pen = r - o.d; if (o.d > .01) { nx = (x - o.x) / o.d; nz = (z - o.z) / o.d; } } else if (corner) continue; else pen = r - s; if (pen > 0 && pen < r + 1.6 && (!best || pen < best.pen)) best = { nx, nz, pen, what: 'wall' }; }
+      for (const [px, pz, pr] of posts.get(key(x, z)) || []) { const d = Math.hypot(x - px, z - pz), pen = r + pr - d; if (pen > 0 && d > .001 && (!best || pen > best.pen)) best = { nx: (x - px) / d, nz: (z - pz) / d, pen, what: 'tree' }; }
+      return best && nearRoad(x - best.nx * (r - best.pen), z - best.nz * (r - best.pen)).d < -.3 ? null : best;
+    }
+    const LONG = 1.2, WIDE = .95;
+    function settle(c) {
+      const e = { hit: 0 }; for (const q of c.v < 0 ? [-1, 1] : [1, -1]) { const s = Math.sin(c.yaw), k = Math.cos(c.yaw), n = contact(c.x + s * LONG * q, c.z + k * LONG * q, WIDE); if (!n) continue; c.x += n.nx * n.pen; c.z += n.nz * n.pen; const f = Math.sign(c.v) || 1, steep = -(s * n.nx + k * n.nz) * f, into = steep * Math.abs(c.v); if (into <= 0) continue;
+        if (into > e.hit) { const x = s * LONG * q - n.nx * WIDE, z = k * LONG * q - n.nz * WIDE; Object.assign(e, { hit: into, nx: n.nx, nz: n.nz, side: x * k - z * s, along: x * s + z * k }); }
+        if (steep > .5) c.v = into > 5 ? -c.v * .1 : 0; else { c.v *= 1 - steep * .8; const side = (s * -n.nz + k * n.nx) * f >= 0 ? 1 : -1; let d = Math.atan2(-n.nz * side * f, n.nx * side * f) - c.yaw; d = Math.atan2(Math.sin(d), Math.cos(d)); c.yaw += clamp(d, -.12, .12); } }
+      const L = R - 12; if (Math.abs(c.x - cx) > L || Math.abs(c.z - cz) > L) { e.edge = true; c.x = clamp(c.x, cx - L, cx + L); c.z = clamp(c.z, cz - L, cz + L); let d = Math.atan2(cx - c.x, cz - c.z) - c.yaw; d = Math.atan2(Math.sin(d), Math.cos(d)); c.yaw += clamp(d, -.035, .035); if (Math.abs(c.v) > 9) c.v *= .97; } return e;
+    }
+    const blocked = (c, way, a = 0, far = 3.4) => { const s = Math.sin(c.yaw + a) * way, k = Math.cos(c.yaw + a) * way; for (let d = 2; d <= far; d += .8) if (contact(c.x + s * d, c.z + k * d, .9)) return true; return false; };
+    /** After a crash: stands a moment; if something is in the way and the gas is on, it backs off and turns to the open side. */
+    function recover(c, i, dt) {
+      if (c.stun > 0) { c.stun -= dt; i.g = 0; i.k = 0; i.b = .3; i.r = c.rev; return true; }
+      if (c.back) { c.back.t -= dt; if (c.back.t > 0 && !(c.back.t < 1.2 && blocked(c, -1, 0, 2.6))) { i.r = true; i.g = .75; i.b = i.k = 0; i.s = -c.back.side; return true; } c.away = { t: 1.1, side: c.back.side }; c.back = null; }
+      if (c.away) { c.away.t -= dt; if (c.away.t <= 0 || i.r) c.away = null; else if (Math.abs(c.v) < 12) i.s = clamp(i.s + c.away.side * .8, -1, 1); }
+      c.jam = i.g > .2 && !i.r && Math.abs(c.v) < 2.5 && blocked(c, 1) ? (c.jam || 0) + dt : 0; if (c.jam > .3) { c.jam = 0; const open = a => { let d = 2; while (d < 30 && !contact(c.x + Math.sin(c.yaw + a) * d, c.z + Math.cos(c.yaw + a) * d, 1.2)) d += 2; return d; }, n = nearRoad(c.x, c.z); let side = open(.9) + open(1.5) - open(-.9) - open(-1.5); if (Math.abs(side) < 6 && n.e) side = (n.x - c.x) * Math.cos(c.yaw) - (n.z - c.z) * Math.sin(c.yaw); c.tries = (c.tries || 0) + 1; c.back = { side: (Math.sign(side) || 1) * (c.tries % 4 ? 1 : -1), t: 1.7 }; } else if (Math.abs(c.v) > 9) c.tries = 0;
+      return false;
+    }
+    /** The place on a drivable street nearest to x, z, looking along it. */
+    function startAt(x = cx, z = cz) { let best = null, d = 1e9; for (const e of edges) { if (e.len < 18) continue; for (let i = 0; i < e.pts.length - 1; i++) { const o = onto(e.pts[i], e.pts[i + 1], x, z), s = o.d + (e.cls === 'service' ? 40 : 0); if (s < d) { d = s; best = { e, i, o }; } } } if (!best) return null; const { e, i, o } = best, a = e.pts[i], b = e.pts[i + 1], l = Math.hypot(b[0] - a[0], b[1] - a[1]), w = e.oneway < 0 ? -1 : 1, off = e.oneway ? 0 : Math.min(e.half * .45, 2.6), ux = (b[0] - a[0]) / l * w, uz = (b[1] - a[1]) / l * w; return { x: o.x + uz * off, z: o.z - ux * off, yaw: Math.atan2(ux, uz), edge: e, on: { x: o.x, z: o.z, d: o.d, ux, uz } }; }
+    const km = edges.reduce((s, e) => s + e.len, 0) / 1000;
+    /** Name of the town or village here, or ''. */
+    const village = (x, z) => { let n = '', d = 1; for (const p of D.places) { const q = Math.hypot(p.x - x, p.z - z) / (REACH[p.cls] * 1.6); if (q < d) { d = q; n = p.name; } } return n; };
+    /** A course for a race from x, z: a round through the streets, or, where no round exists, one long way. */
+    function course(x, z, want = 1700, rnd = Math.random, turned = false) {
+      const s = startAt(x, z); if (!s) return null; if (turned) { s.on.ux *= -1; s.on.uz *= -1; } let edge = 45; const e0 = s.edge, i0 = (() => { let b = 0, d = 1e9; for (let i = 0; i < e0.pts.length - 1; i++) { const o = onto(e0.pts[i], e0.pts[i + 1], s.on.x, s.on.z); if (o.d < d) { d = o.d; b = i; } } return b; })(), d0 = (e0.pts[i0 + 1][0] - e0.pts[i0][0]) * s.on.ux + (e0.pts[i0 + 1][1] - e0.pts[i0][1]) * s.on.uz >= 0 ? 1 : -1, S = d0 > 0 ? e0.b : e0.a, T = d0 > 0 ? e0.a : e0.b, ok = n => Math.abs(n.x - cx) < R - edge && Math.abs(n.z - cz) < R - edge;
+      const reach = (from, used, ban) => { const far = new Map([[from, 0]]), prev = new Map(), heap = [[0, from]], done = new Set(); while (heap.length) { let b = 0; for (let i = 1; i < heap.length; i++) if (heap[i][0] < heap[b][0]) b = i; const [d, n] = heap.splice(b, 1)[0]; if (done.has(n)) continue; done.add(n); for (const [e, q] of n.out) { if (e.oneway === -q || n === from && e === ban || prev.get(n) && prev.get(n)[0] === e) continue; const m = q > 0 ? e.b : e.a, c = d + e.len * (used.has(e) ? 7 : 1) * (e.cls === 'service' ? 3 : 1) + (e.half < 2.8 ? 40 : 0); if (!ok(m) || c >= (far.has(m) ? far.get(m) : 1e9)) continue; far.set(m, c); prev.set(m, [e, q, n]); heap.push([c, m]); } } return { far, prev }; };
+      const back = (g, from, to) => { const l = []; let n = to; while (n !== from) { const p = g.prev.get(n); if (!p || l.length > 400) return null; l.unshift([p[0], p[1]]); n = p[2]; } return l; }, used = new Set([e0]), g1 = reach(S, used, e0), spots = [...g1.far.keys()].filter(n => n.out.length > 2 && Math.hypot(n.x - S.x, n.z - S.z) > 150 && g1.far.get(n) < want); let best = null;
+      for (let k = 0; k < 14 && spots.length > 1; k++) { const A = spots[Math.floor(rnd() * spots.length)], p1 = back(g1, S, A); if (!p1 || !p1.length) continue; const u1 = new Set([e0, ...p1.map(p => p[0])]), g2 = reach(A, u1, p1[p1.length - 1][0]), l = spots.filter(n => n !== A && Math.hypot(n.x - A.x, n.z - A.z) > 130 && g2.far.has(n)); let p2 = [], B = A; if (l.length && rnd() < .8) { B = l[Math.floor(rnd() * l.length)]; p2 = back(g2, A, B) || []; if (!p2.length) B = A; }
+        const all = [...p1, ...p2], u2 = new Set([e0, ...all.map(p => p[0])]), g3 = reach(B, u2, all[all.length - 1][0]), p3 = back(g3, B, T); if (!p3) continue; const way = [...all, ...p3]; let len = e0.len, twice = 0, bad = false; const seen = new Set([e0]); way.forEach(([e], i) => { len += e.len; if (seen.has(e)) twice += e.len; seen.add(e); if (i && way[i - 1][0] === e) bad = true; }); if (bad || way[way.length - 1][0] === e0 || len < 500) continue; const score = Math.abs(len - want) / want + 3 * twice / len; if (!best || score < best.score) best = { score, way, closed: true }; }
+      if (!best || best.score > 1.1) { edge = -5; const g1 = reach(S, used, e0); let far = 0, N = S; for (const [n, d] of g1.far) if (d > far && d < want * 1.6) { far = d; N = n; } best = { way: back(g1, S, N) || [], closed: false }; }
+      const pts = [[s.on.x, s.on.z, e0.half]], add = (e, q, from, to) => { const p = q > 0 ? e.pts : [...e.pts].reverse(); for (let i = from; i <= to; i++) { const l = pts[pts.length - 1]; if (Math.hypot(p[i][0] - l[0], p[i][1] - l[1]) > .5) pts.push([p[i][0], p[i][1], e.half]); } }, n0 = e0.pts.length - 1, j0 = d0 > 0 ? i0 : n0 - 1 - i0; add(e0, d0, j0 + 1, n0); for (const [e, q] of best.way) add(e, q, 0, e.pts.length - 1); if (best.closed) { add(e0, d0, 0, j0); pts.push([s.on.x, s.on.z, e0.half]); }
+      if (!best.closed) { // not over the border of the map
+        for (let i = 1; i < pts.length; i++) { const a = pts[i - 1], b = pts[i], L = R - 50, out = (p, c) => Math.abs(p - c) > L; if (out(b[0], cx) || out(b[1], cz)) { const l = cutLine([a, b], cx - L, cz - L, cx + L, cz + L)[0]; if (l) { pts[i] = [l[1][0], l[1][1], b[2]]; pts.length = i + 1; } else pts.length = i; break; } }
+        const long = l => { let m = 0; for (let i = 1; i < l.length; i++) m += Math.hypot(l[i][0] - l[i - 1][0], l[i][1] - l[i - 1][1]); return m; }, m = long(pts); if (!turned && !e0.oneway) { const o = course(x, z, want, rnd, true); if (o && o.len > m) return o; } if (pts.length < 2 || m < 350) return null;
+      }
+      return way(pts, best.closed);
+    }
+    /** A line to drive along: places by metres, the nearest metre for a place, the speed that its bends allow. */
+    function way(pts, closed) {
+      const n = pts.length, at = [0]; for (let i = 1; i < n; i++) at.push(at[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1])); const len = at[n - 1], fit = s => closed ? ((s % len) + len) % len : clamp(s, 0, len), find = s => { let a = 0, b = n - 2; while (a < b) { const m = (a + b + 1) >> 1; if (at[m] <= s) a = m; else b = m - 1; } return a; };
+      const pos = s => { const o = closed ? 0 : Math.min(0, s) + Math.max(0, s - len); s = fit(s); const i = find(s), a = pts[i], b = pts[i + 1], l = at[i + 1] - at[i] || 1, t = (s - at[i]) / l, ux = (b[0] - a[0]) / l, uz = (b[1] - a[1]) / l; return { x: a[0] + (b[0] - a[0]) * t + ux * o, z: a[1] + (b[1] - a[1]) * t + uz * o, ux, uz, half: b[2], i }; };
+      const turn = pts.map((p, i) => { const a = i ? pts[i - 1] : closed ? pts[n - 2] : null, b = i < n - 1 ? pts[i + 1] : closed ? pts[1] : null; if (!a || !b) return 0; const t = Math.atan2(b[0] - p[0], b[1] - p[1]) - Math.atan2(p[0] - a[0], p[1] - a[1]); return Math.atan2(Math.sin(t), Math.cos(t)); }), able = turn.map((t, i) => { t = Math.abs(t); if (t < .06) return 99; const l = Math.hypot(pts[i][0] - pts[Math.max(0, i - 1)][0], pts[i][1] - pts[Math.max(0, i - 1)][1]) || 8, m = i < n - 1 ? at[i + 1] - at[i] : 8; return Math.sqrt(16 * clamp((l + m) / 2, 3, 16) / t); });
+      const safe = (s, brake = 13) => { let v = 99, i = find(fit(s)), d = at[i + 1] - fit(s); for (let k = 0; k < 40 && d < 130; k++) { const j = i + 1; v = Math.min(v, Math.sqrt(able[j] ** 2 + brake * Math.max(0, d - 5))); i = j >= n - 1 ? 0 : j; if (j >= n - 1 && !closed) break; d += at[i + 1] - at[i]; } return v; };
+      const near = (x, z, s0, reach = 70) => { let b = null; const from = find(fit(s0 - reach)); let i = from; for (let k = 0, d = 0; k < n && d < reach * 2 + 40; k++) { const o = onto(pts[i], pts[i + 1], x, z); if (!b || o.d < b.d) b = { d: o.d, s: at[i] + (at[i + 1] - at[i]) * o.t, i, x: o.x, z: o.z }; d += at[i + 1] - at[i]; if (++i >= n - 1) { if (!closed) break; i = 0; } } if (closed) { let q = b.s - fit(s0); if (q > len / 2) q -= len; if (q < -len / 2) q += len; b.s = s0 + q; } const a = pts[b.i], c = pts[b.i + 1], l = at[b.i + 1] - at[b.i] || 1; b.ux = (c[0] - a[0]) / l; b.uz = (c[1] - a[1]) / l; b.off = (x - b.x) * b.uz - (z - b.z) * b.ux; b.half = c[2]; return b; };
+      return { pts, at, len, closed, pos, near, safe, turn };
+    }
+    const rural = sparse(D), soil = (x, z) => { const n = known(x, z); return n > 9 && !rural ? 2 : n > 3 || lived(x, z) ? 1 : 0; };
+    for (const s of stations) for (const [a, b] of [[-6, -3], [6, -3], [6, 3], [-6, 3], [-3, 0], [3, 0]]) stop(s.x + s.ux * a + s.nx * b, s.z + s.uz * a + s.nz * b, a % 2 ? .7 : .3);
+    return { R, cx, cz, H, land, fences, signs, stations, roof, soil, village, made, rural, nodes, edges, houses, green: D.green, water: D.water, nearRoad, course, ahead, guide, corner, homeward, contact, within, stop, settle, blocked, recover, startAt, km, inside };
+  }
+  g.RealMap = { cutRing, surface, knit, heights, load, find, around, decode, read, world, finish, slowly, tilesFor, area };
+})(typeof window === 'undefined' ? globalThis : window);
