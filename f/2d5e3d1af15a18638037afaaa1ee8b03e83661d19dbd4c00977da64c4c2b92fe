@@ -1,0 +1,705 @@
+'use strict';
+// Free Drive: draws world.js and runs everything that happens in it. game.js calls enter, tick, frame and leave.
+window.FreeDrive = function (api) {
+  const { clamp } = Sim, W = World, KEY = 'drive-junior-free-2', $ = id => document.getElementById(id);
+  let save = { found: [], cams: {}, jump: 0, money: 0, earned: 0, cups: {}, own: ['sports', 'sedan', 'suv'], paint: {}, told: '' };
+  try { const old = JSON.parse(localStorage.getItem('drive-junior-free-1')); if (old) { save.cams = old.cams || {}; save.jump = old.jump || 0; save.money = save.earned = old.points || 0; } } catch { /* first visit */ }
+  try { save = Object.assign(save, JSON.parse(localStorage.getItem(KEY))); } catch { /* private mode */ }
+  const keep = () => { try { localStorage.setItem(KEY, JSON.stringify(save)); } catch { /* private mode */ } };
+
+  let root = null, tarmac, sky, water, boardMeshes, finish, beams = [], bits, puffy, marks2, trackAt = 0, sprayAt = 0, mapImage, lit = [], roadLamp;
+  let me, friend, traffic = [], trail = [], falling = [], dusty = [], clock = 40, region = '', regionAt = 0, chain = 0, chainAt = 0, gain = 0, gainAt = 0, camHit = {}, sum, race = null, rivals = [], pieces = [], puffs = [], passed = new Map(), rest = {}, damage = 0, towed = 0, sunk = 0, dry = [], cave = 0, painted = [], todo = [], decor = {}, season = null, tracks = [], here = [], hereAt = 0, camAt = null;
+  const M4 = new THREE.Matrix4(), Q = new THREE.Quaternion(), V = new THREE.Vector3(), Sc = new THREE.Vector3(), E3 = new THREE.Euler();
+
+  const TV = !!window.DriveTV; // the chip of a TV is far weaker than that of a phone: fewer and larger pieces, small things only close by
+  // ---------- building the scene ----------
+  /** The same list as several meshes, one for each square of the map, so that only the part in view is drawn. */
+  function pieced(list, size, mat) { const by = new Map(); for (let i = 0; i < list.length; i += 3) { const v = list[i], k = Math.floor(v[0] / size) + ',' + Math.floor(v[2] / size); let l = by.get(k); if (!l) by.set(k, l = []); l.push(v, list[i + 1], list[i + 2]); } return [...by.values()].map(l => geo(l, mat)); }
+  function geo(list, mat, shadow) { // list of [x,y,z,r,g,b] corners, three per triangle, already in Unity axes
+    const n = list.length, p = new Float32Array(n * 3), c = new Float32Array(n * 3);
+    for (let i = 0; i < n; i += 3) [0, 2, 1].forEach((k, j) => { const v = list[i + k], o = (i + j) * 3; p[o] = v[0]; p[o + 1] = v[1]; p[o + 2] = -v[2]; c[o] = v[3]; c[o + 1] = v[4]; c[o + 2] = v[5]; });
+    const b = new THREE.BufferGeometry(); b.setAttribute('position', new THREE.BufferAttribute(p, 3)); b.setAttribute('color', new THREE.BufferAttribute(c, 3)); b.computeVertexNormals();
+    const m = new THREE.Mesh(b, mat); m.receiveShadow = true; m.castShadow = !!shadow; return m;
+  }
+  const rgb = h => { const c = new THREE.Color(h); return [c.r, c.g, c.b]; }, mix = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
+  const quad = (out, a, b, c, d, col) => { const f = p => [...p, ...col]; out.push(f(a), f(b), f(c), f(a), f(c), f(d)); };
+
+  /** What is further away than the mist is not drawn. */
+  const hide = (m, far) => { m.geometry.computeBoundingSphere(); const q = m.geometry.boundingSphere; groups.push({ m, lod: [m.geometry, m.geometry], x: q.center.x, z: -q.center.z, r: 0, near: 1e9, far: far + q.radius }); return m; };
+  /** The ground: 16 m squares near roads, finer in the mountains (8 m), along rivers and at tunnels (4 m); 32 and 64 m where nobody drives. */
+  function terrain(mat) {
+    const S = 16, O = -1100 - 64 * 30, N = Math.ceil((W.WIDE0 + 6 - O) / 64) * 4, grass = rgb(0x78a94f), dry = rgb(0x9bb35c), forest = rgb(0x4f8340), sand = rgb(0xecd9a4), rock = rgb(0x8d8f8a), snow = rgb(0xf4f6f7), town = rgb(0x9aa39a), gravel = rgb(0xb7a67e);
+    const seen = new Map(), up = new Map(), corner = (x, z) => { // [x, y, z, colour] of one corner
+      const k = x * 4096 + z; let v = seen.get(k); if (v) return v;
+      const h = W.surface(x, z), r = W.nearRoad(x, z).d, w = W.water(x, z); let c = mix(grass, dry, .5 + .5 * Math.sin(x / 70) * Math.cos(z / 85));
+      if (x < -500 && z > 180 || z > 1150 && Math.abs(x) < 1900) c = mix(c, forest, .75);
+      if (h > 22) c = mix(c, rock, clamp((h - 22) / 40, 0, .85)); if (h > 74) c = mix(c, snow, clamp((h - 74) / 14, 0, 1));
+      if (w && h < w.y + 1.6) c = mix(gravel, c, Math.max(clamp((h - w.y - .3) / .8, 0, 1), clamp((w.d - w.w - 6) / 5, 0, 1)));
+      if (z < -548) c = sand; if (x > -662 && x < -38 && z > -402 && z < 102 || x > 0 && W.inTown(x, z, 8)) c = town;
+      const park = (x > -396 && x < -304 && z > -256 && z < -164) || (x > -640 && x < -540 && z > -20 && z < 80); if (park) c = grass;
+      const q = 1 - .08 * W.wave(x / 9, z / 9); v = [x, h - (r < 1.5 ? .4 : r < 18 ? .1 : .02), z, c[0] * q, c[1] * q, c[2] * q]; seen.set(k, v); return v;
+    };
+    // size of the square at every 16 m: 4, 8, 16, 32 or 64
+    const size = new Uint8Array(N * N), set = (i, j, n, v) => { for (let b = j; b < j + n; b++) size.fill(v, b * N + i, b * N + i + n); }, busy = new Set(), mark = (x, z, r) => { for (let i = Math.floor((x - r - O) / 32); i <= Math.floor((x + r - O) / 32); i++) for (let j = Math.floor((z - r - O) / 32); j <= Math.floor((z + r - O) / 32); j++) busy.add(i * 4096 + j); };
+    for (const r of W.roads) for (const p of r.pts) mark(p[0], p[1], 40); for (const p of W.river) mark(p.x, p.z, p.w + 30); for (const b of W.boxes) mark(b.x, b.z, 24); for (const t of W.tubes) for (const p of t.pts) mark(p[0], p[1], 125);
+    const old = (x, z) => x > -1100 && x < 1100 && z > -700 && z < 1100, leaf = (x, z) => { const w = W.water(x, z); let n = W.height(x, z) > 13 && old(x, z) ? 2 : 1; if (w && w.d < w.w + 26) n = 4; else if (W.nearRoad(x, z).d < 22) { const h = [-1, 0, 1].flatMap(a => [-1, 0, 1].map(b => W.height(x + a * 9, z + b * 9))); if (Math.max(...h) - Math.min(...h) > 1.5) n = old(x, z) || Math.max(...h) - Math.min(...h) > 4 ? 4 : 2; }
+      for (const t of W.tubes) { const m = t.pts[t.pts.length >> 1]; if (n > 3 || Math.abs(m[0] - x) > 190 || Math.abs(m[1] - z) > 190) continue; let d = 1e9; for (const p of t.pts) d = Math.min(d, Math.hypot(p[0] - x, p[1] - z)); n = d < 48 ? 4 : d < 125 ? 2 : n; } return S / n; };
+    for (let J = 0; J < N; J += 4) for (let I = 0; I < N; I += 4) { const x = O + I * S, z = O + J * S; if (z < -900) { set(I, J, 4, 0); continue; } let any = old(x + 32, z + 32); for (const a of [0, 1]) for (const b of [0, 1]) if (busy.has((I / 2 + a) * 4096 + J / 2 + b)) any = true;
+      if (!any) { set(I, J, 4, W.height(x + 32, z + 32) > 24 ? 32 : 64); continue; } for (const a of [0, 2]) for (const b of [0, 2]) if (old(x + 32, z + 32) || busy.has((I + a) / 2 * 4096 + (J + b) / 2)) for (const c of [0, 1]) for (const d of [0, 1]) set(I + a + c, J + b + d, 1, leaf(O + (I + a + c + .5) * S, O + (J + b + d + .5) * S)); else set(I + a, J + b, 2, 32); }
+    /** The corner at x, z. On the edge of a larger square it lies on that edge, so that no gaps open. */
+    const at = (i, j) => i < 0 || j < 0 || i >= N || j >= N ? 0 : size[j * N + i], laid = new Map(), point = (x, z) => { const k = x * 4096 + z; let v = laid.get(k); if (v) return v; let most = 0, way = 0; for (const a of [-1, 1]) for (const b of [-1, 1]) { const q = at(Math.floor((x + a - O) / S), Math.floor((z + b - O) / S)); if (q > most) { const u = (x - O) % q !== 0, w = (z - O) % q !== 0; if (u !== w) { most = q; way = u ? 1 : 2; } } }
+      if (!most) v = corner(x, z); else { const o = way === 1 ? x : z, lo = O + Math.floor((o - O) / most) * most, t = (o - lo) / most, p = way === 1 ? point(lo, z) : point(x, lo), q = way === 1 ? point(lo + most, z) : point(x, lo + most); v = p.map((e, i) => e + (q[i] - e) * t); } laid.set(k, v); return v; };
+    // at the mouth of a tunnel the ground is left out: the stone portal stands there
+    const mouth = v => { const u = W.tube(v[0], v[2]); return u && Math.abs(u.side) < u.tube.half + 3.2 ? u.end >= 0 ? 1 : 2 : 0; };
+    const G = new THREE.Group(), B = 20;
+    for (let bj = 0; bj < N; bj += B) for (let bi = 0; bi < N; bi += B) { // chunks, so that what is behind the camera or far away is not drawn
+      const out = [];
+      for (let j = bj; j < Math.min(N, bj + B); j++) for (let i = bi; i < Math.min(N, bi + B); i++) {
+        const q = size[j * N + i], X = O + i * S, Z = O + j * S; if (!q || q > S && ((X - O) % q || (Z - O) % q)) continue;
+        for (let z = Z; z < Z + Math.max(S, q); z += q) for (let x = X; x < X + Math.max(S, q); x += q) {
+          const a = point(x, z), b = point(x, z + q), c = point(x + q, z + q), d = point(x + q, z); if (q === 4) { const m = [a, b, c, d].map(mouth); if (m.includes(1) && m.includes(2)) continue; }
+          if (Math.abs(a[1] - c[1]) <= Math.abs(b[1] - d[1])) out.push(a, b, c, a, c, d); else out.push(a, b, d, b, c, d);
+        }
+      }
+      if (!out.length) continue;
+      const m = geo(out, mat); { const p = m.geometry.attributes.position.array, n = m.geometry.attributes.normal.array; for (let i = 0; i < p.length; i += 3) { const x = p[i], z = -p[i + 2], k = x * 4096 + z; let q = up.get(k); if (!q) { const a = W.surface(x - 3, z) - W.surface(x + 3, z), b = W.surface(x, z + 3) - W.surface(x, z - 3), l = Math.hypot(a, 6, b); up.set(k, q = [a / l, 6 / l, b / l]); } n[i] = q[0]; n[i + 1] = q[1]; n[i + 2] = q[2]; } } painted.push([m.geometry, 'ground']); G.add(m); hide(m, 2500);
+    }
+    return G;
+  }
+  /** The river, and the mountains round the world: ridges out of noise, with snow on the high ones. */
+  function river(G) {
+    const out = [], c = [1, 1, 1], l = W.river; for (let i = 0; i < l.length - 1; i++) { const p = l[i], q = l[i + 1]; if (q.z < -592 || p.end) continue; const S = k => { const a = l[Math.max(0, k - 1)], b = l[Math.min(l.length - 1, k + 1)], d = Math.hypot(b.x - a.x, b.z - a.z); return [(b.z - a.z) / d, -(b.x - a.x) / d]; }, s = S(i), t = S(i + 1), e = p.w + 11, f = q.w + 11; quad(out, [p.x + s[0] * e, p.y, p.z + s[1] * e], [p.x - s[0] * e, p.y, p.z - s[1] * e], [q.x - t[0] * f, q.y, q.z - t[1] * f], [q.x + t[0] * f, q.y, q.z + t[1] * f], c); }
+    const m = geo(out, api.look.surface.water(true)); m.receiveShadow = false; const n = m.geometry.attributes.normal.array; for (let i = 0; i < n.length; i += 3) if (n[i + 1] < 0) { n[i] *= -1; n[i + 1] *= -1; n[i + 2] *= -1; } m.material.side = THREE.DoubleSide; G.add(m);
+  }
+  function horizon() { const g = Nature.horizon(W.edge.rim(), W.edge.rimPoint, true); g.computeVertexNormals(); api.look.crease(g, .5); painted.push([g, 'far']); return new THREE.Mesh(g, api.look.surface.rock({}, true)); }
+  /** Inside the paved corner between a town turn lane and the crossing. */
+  const inWedge = (r, x, z) => { let a = false; const l = [r.at, ...r.pts]; for (let i = 0, j = l.length - 1; i < l.length; j = i++) if ((l[i][1] > z) !== (l[j][1] > z) && x < (l[j][0] - l[i][0]) * (z - l[i][1]) / (l[j][1] - l[i][1]) + l[i][0]) a = !a; return a; };
+  function roadMesh(mat) {
+    const out = [], asphalt = rgb(0x4c5057), dirt = rgb(0xa9845a), white = rgb(0xf1f1ea), kerb = rgb(0xc9cdd1), yellow = rgb(0xffc93c);
+    W.roads.forEach((r, k) => {
+      const n = r.pts.length, m = r.loop ? n : n - 1, turn = r.name === 'turn', lift = turn ? .08 : .09 + (k < 45 ? k * .004 : k % 20 * .005); // each road slightly higher: no flicker at crossings
+      const side = i => { const a = r.pts[r.loop ? (i + n - 1) % n : Math.max(0, i - 1)], b = r.pts[r.loop ? (i + 1) % n : Math.min(n - 1, i + 1)], l = Math.hypot(b[0] - a[0], b[1] - a[1]); return [(b[1] - a[1]) / l, -(b[0] - a[0]) / l]; };
+      const known = new Map(), strip = (i, w0, w1, col, up) => { // straight pieces; where the ground bends they are halved until they follow it
+        const j = (i + 1) % n, p = r.pts[i], q = r.pts[j], s = side(i), t = side(j), f = (u, w) => { const x = p[0] + (q[0] - p[0]) * u + (s[0] + (t[0] - s[0]) * u) * w, z = p[1] + (q[1] - p[1]) * u + (s[1] + (t[1] - s[1]) * u) * w; const k2 = x * 100003.7 + z; let y = known.get(k2); if (y === undefined) known.set(k2, y = W.tarmac(x, z, r.ys[i] + (r.ys[j] - r.ys[i]) * u)); return [x, y + lift + up, z]; };
+        const cut = (u, v, a, b, c, d, deep) => { const m = (u + v) / 2, e = f(m, w0), g = f(m, w1); if (deep < 3 && (Math.abs(e[1] - (a[1] + b[1]) / 2) > .05 || Math.abs(g[1] - (c[1] + d[1]) / 2) > .05)) { cut(u, m, a, e, g, d, deep + 1); cut(m, v, e, b, c, g, deep + 1); } else quad(out, a, b, c, d, col); }; cut(0, 1, f(0, w0), f(1, w0), f(1, w1), f(0, w1), 0);
+      };
+      // is this place on the asphalt of another road? then no line or kerb goes across it
+      const fr = o => o.frame || (o.frame = o.pts.reduce((b, p) => [Math.min(b[0], p[0]), Math.max(b[1], p[0]), Math.min(b[2], p[1]), Math.max(b[3], p[1])], [1e9, -1e9, 1e9, -1e9])), F = fr(r), apart = o => { const f = fr(o); return f[0] > F[1] + 24 || F[0] > f[1] + 24 || f[2] > F[3] + 24 || F[2] > f[3] + 24; };
+      const over = (a, b) => a === 'link' && b === 'avenue', near = W.roads.filter(o => o !== r && !apart(o) && !over(r.name, o.name) && !over(o.name, r.name) && o.pts.some(p => p[0] > F[0] - 24 && p[0] < F[1] + 24 && p[1] > F[2] - 24 && p[1] < F[3] + 24 && r.pts.some(q => Math.abs(p[0] - q[0]) < 24 && Math.abs(p[1] - q[1]) < 24)));
+      const covered = (i, w, lanes) => { const p = r.pts[i], s = side(i), x = p[0] + s[0] * w, z = p[1] + s[1] * w; return near.some(o => (lanes || o.name !== 'turn') && o.pts.some((q, a) => { if (Math.abs(q[0] - x) > 40 || Math.abs(q[1] - z) > 40) return false; const e = o.pts[a + 1] || (o.loop ? o.pts[0] : q), ux = e[0] - q[0], uz = e[1] - q[1], l = ux * ux + uz * uz || 1, t = clamp(((x - q[0]) * ux + (z - q[1]) * uz) / l, 0, 1); return Math.hypot(q[0] + ux * t - x, q[1] + uz * t - z) < o.half + .1; }) || lanes && o.town && inWedge(o, x, z)); };
+      if (turn && r.town) for (let i = 0; i < m; i++) { const y = p => [p[0], W.height(p[0], p[1]) + .075, p[1]], a = y(r.at), b = y(r.pts[i]), c = y(r.pts[i + 1]), up = (b[0] - a[0]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[0] - a[0]) < 0; for (const p of up ? [a, b, c] : [a, c, b]) out.push([...p, ...asphalt]); }
+      for (let i = 0; i < m; i++) {
+        for (let k = -2; k < 2; k++) strip(i, r.half * k / 2, r.half * (k + 1) / 2, r.dirt ? dirt : asphalt, 0);
+        if (r.dirt) continue;
+        const j = (i + 1) % n;
+        if (!turn && i % 2 === 0 && (r.name === 'ring' || r.name === 'sea' || !covered(i, 0) && !covered(j, 0))) strip(i, -.13, .13, r.name === 'runway' ? yellow : white, .012);
+        if (!turn && r.name !== 'street' && r.name !== 'runway' && i % 24 === 12) for (const q of [-1, 1]) { // arrows: each side of the road has its own direction
+          const w = q * r.half * .47, k = q > 0 ? i : i, p = r.pts[k], e = side(k), f = [-e[1] * q, e[0] * q]; if (covered(i, w, true) || covered(j, w, true) || r.ys && r.ys[i] - W.height(p[0], p[1]) > .2) continue;
+          const at = (a, b) => { const x = p[0] + e[0] * w + f[0] * a + e[0] * b, z = p[1] + e[1] * w + f[1] * a + e[1] * b; return [x, W.height(x, z) + lift + .03, z]; }, face = (a, b, c) => { const up = (b[0] - a[0]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[0] - a[0]) < 0; for (const v of up ? [a, b, c] : [a, c, b]) out.push([...v, ...white]); };
+          face(at(-2, -.14), at(-2, .14), at(.6, .14)); face(at(-2, -.14), at(.6, .14), at(.6, -.14)); face(at(.6, -.6), at(.6, .6), at(2.4, 0));
+        }
+        for (const q of [-1, 1]) {
+          if (covered(i, q * (r.half + .2), true) || covered(j, q * (r.half + .2), true)) continue;
+          const kerbed = r.name === 'street' || turn && r.town, [a, b] = kerbed ? [r.half, r.half + .5] : [r.half - .5, r.half - .3];
+          if (q > 0) strip(i, a, b, kerbed ? kerb : white, kerbed ? .03 : .012); else strip(i, -b, -a, kerbed ? kerb : white, kerbed ? .03 : .012);
+        }
+      }
+    });
+    return pieced(out, 320, mat);
+  }
+  const groups = []; // {m, lod: [full, light], x, z, near, far}
+  /** Beams, railings and pillars of the bridges, and the rocks with the tunnels through them. */
+  function structures(G, plain) {
+    const out = [], con = rgb(0xb4bac0), dark = rgb(0x8b9299), red = rgb(0xc9412f), white = rgb(0xf1f1ea);
+    for (const r of W.roads) if (r.ys) {
+      const n = r.pts.length, side = i => { const a = r.pts[(i + n - 1) % n], b = r.pts[(i + 1) % n], c = r.loop || (i && i < n - 1) ? [a, b] : i ? [a, r.pts[i]] : [r.pts[0], b], l = Math.hypot(c[1][0] - c[0][0], c[1][1] - c[0][1]); return [(c[1][1] - c[0][1]) / l, -(c[1][0] - c[0][0]) / l]; };
+      for (const o of W.spans) if (o.r === r) {
+        const i = o.i, j = (i + 1) % n, s = side(i), t = side(j), e = r.half + .55, P = (k, w, y) => { const p = r.pts[k], v = k === i ? s : t; return [p[0] + v[0] * w, y, p[1] + v[1] * w]; }, low = (k, w) => { const p = P(k, w, 0), h = W.height(p[0], p[2]), y = r.ys[k]; return y - h < 3.6 ? h - .6 : y - 1.1; }, rail = r.name === 'sea' ? white : r.name === 'link' ? con : red;
+        for (const q of [-1, 1]) {
+          const w = e * q, a = P(i, w, low(i, w)), b = P(i, w, r.ys[i] + .1), c = P(j, w, r.ys[j] + .1), d = P(j, w, low(j, w)); q < 0 ? quad(out, a, b, c, d, dark) : quad(out, d, c, b, a, dark);
+          if (o.gap > .7) for (const [y0, y1] of [[.1, .55], [.8, 1]]) { const v = q * (r.half + .3), A2 = (k, w2, y) => P(k, w2, r.ys[k] + y); quad(out, A2(i, w, y0), A2(i, w, y1), A2(j, w, y1), A2(j, w, y0), rail); quad(out, A2(j, w, y0), A2(j, w, y1), A2(i, w, y1), A2(i, w, y0), rail); quad(out, A2(i, v, y0), A2(i, v, y1), A2(j, v, y1), A2(j, v, y0), rail); quad(out, A2(j, v, y0), A2(j, v, y1), A2(i, v, y1), A2(i, v, y0), rail); quad(out, A2(i, Math.min(v, w), y1), A2(j, Math.min(v, w), y1), A2(j, Math.max(v, w), y1), A2(i, Math.max(v, w), y1), rail); }
+        }
+        if (o.gap > 3) quad(out, P(i, e, r.ys[i] - 1.1), P(j, e, r.ys[j] - 1.1), P(j, -e, r.ys[j] - 1.1), P(i, -e, r.ys[i] - 1.1), dark);
+        if (o.gap > .7 && i % 2 === 0) for (const q of [-1, 1]) { const p = P(i, q * (r.half + .42), 0); block(out, p[0], r.ys[i] + .1, p[2], .22, .9, .22, rail); }
+      }
+      if (r.name === 'sea') for (const k of [.36, .64]) { // two towers with ropes
+        const i = Math.round(n * k), s = side(i), p = r.pts[i], y = r.ys[i], yaw = Math.atan2(-s[1], s[0]); for (const q of [-1, 1]) { const x = p[0] + s[0] * q * (r.half + 1.4), z = p[1] + s[1] * q * (r.half + 1.4); block(out, x, -4, z, 1.2, y + 24, 1.2, red, yaw);
+          for (const d of [-14, -10, -6, 6, 10, 14]) { const j = i + d; if (j < 1 || j > n - 2) continue; const t = side(j), a = r.pts[j], u = [a[0] + t[0] * q * (r.half + .5), r.ys[j] + 1, a[1] + t[1] * q * (r.half + .5)], v = [x, y + 19 - Math.abs(d) * .15, z]; quad(out, u, [u[0], u[1] + .22, u[2]], [v[0], v[1] + .22, v[2]], v, white); quad(out, v, [v[0], v[1] + .22, v[2]], [u[0], u[1] + .22, u[2]], u, white); } }
+        block(out, p[0], y + 13, p[1], r.half * 2 + 3, 1.2, 1, red, yaw);
+      }
+    }
+    for (const c of W.circles) if (c.pillar) { const y = Math.min(W.height(c.x, c.z), 0) - 3; block(out, c.x, y, c.z, 1.3, c.top - y + .6, 1.3, con); }
+    G.add(geo(out, plain, true));
+    // rocks
+    const rock = [], lamps = [], noise = (a, b) => { const v = Math.sin(a * 12.99 + b * 78.23) * 43758.5; return v - Math.floor(v); }, stone = [0x7d827c, 0x8d918a, 0x6f7570, 0x9a9c92].map(rgb), wall = rgb(0xaeb4b9), wall2 = rgb(0x9aa1a7), frame = rgb(0xe8e6da), light = rgb(0xffe9a8);
+    for (const t of W.tubes) {
+      const N = t.pts.length, w = t.half, dir = i => { const a = t.pts[Math.max(0, i - 1)], b = t.pts[Math.min(N - 1, i + 1)], l = Math.hypot(b[0] - a[0], b[1] - a[1]); return [(b[0] - a[0]) / l, (b[1] - a[1]) / l]; };
+      const at = (i, x, y, on) => { const d = dir(i), p = t.pts[i], X = p[0] + d[1] * x, Z = p[1] - d[0] * x; return [X, (on ? W.height(X, Z) : W.height(p[0], p[1])) + y, Z]; };
+      const inner = i => [[-w, -.3], [-w, 4], [-w * .72, 5.7], [-w * .3, 6.6], [w * .3, 6.6], [w * .72, 5.7], [w, 4], [w, -.3]].map(([x, y]) => at(i, x, y));
+      for (let i = 0; i < N - 1; i++) { const a = inner(i), b = inner(i + 1); for (let k = 0; k < 7; k++) quad(rock, a[k], a[k + 1], b[k + 1], b[k], k === 0 || k === 6 ? wall : wall2); quad(rock, at(i, -w, .06, 1), at(i + 1, -w, .06, 1), at(i + 1, 0, .05, 1), at(i, 0, .05, 1), wall2); quad(rock, at(i, 0, .05, 1), at(i + 1, 0, .05, 1), at(i + 1, w, .06, 1), at(i, w, .06, 1), wall2); if (i % 3 === 1) quad(lamps, at(i, -.5, 6.45), at(i, .5, 6.45), at(i + 1, .5, 6.45), at(i + 1, -.5, 6.45), light); }
+      for (const i of [0, N - 1]) { // the portal: a wall of cut stone in the slope, an arch of light stone, wings that hold back the hill
+        const d = dir(i).map(v => v * (i ? 1 : -1)), o = t.pts[i], y0 = W.height(o[0], o[1]), side = i ? 1 : -1, P = (x, y, f) => [o[0] + d[1] * x * side + d[0] * f, y0 + y, o[1] - d[0] * x * side + d[1] * f]; // f: metres out of the tunnel
+        const E = w + 3.4, T = 9.7, F = 1.3, arch = [[-w, -.6], [-w, 4], [-w * .72, 5.7], [-w * .3, 6.6], [w * .3, 6.6], [w * .72, 5.7], [w, 4], [w, -.6]], outer = [[-E, -.6], [-E, 4.4], [-E, T], [-w * .3, T], [w * .3, T], [E, T], [E, 4.4], [E, -.6]];
+        for (let k = 0; k < 7; k++) { quad(rock, P(...arch[k], F), P(...arch[k + 1], F), P(...outer[k + 1], F), P(...outer[k], F), stone[(k * 3) % 4]); quad(rock, P(...arch[k], F), P(...arch[k + 1], F), P(...arch[k + 1], -.4), P(...arch[k], -.4), wall2); const m = q => [q[0] * 1.08, .5 + (q[1] - .5) * 1.1]; quad(rock, P(...arch[k], F + .25), P(...arch[k + 1], F + .25), P(...m(arch[k + 1]), F + .25), P(...m(arch[k]), F + .25), frame); quad(rock, P(...m(arch[k + 1]), F + .25), P(...m(arch[k]), F + .25), P(...m(arch[k]), F), P(...m(arch[k + 1]), F), frame); quad(rock, P(...arch[k], F + .25), P(...arch[k + 1], F + .25), P(...arch[k + 1], F), P(...arch[k], F), frame); }
+        for (const q of [-1, 1]) quad(rock, P(q * E, -2, F), P(q * E, T, F), P(q * E, T, -8), P(q * E, -2, -8), stone[1]); quad(rock, P(-E, T, F), P(E, T, F), P(E, T, -8), P(-E, T, -8), stone[0]);
+        for (const [y, h, f] of [[T, .5, F + .35]]) { quad(rock, P(-E - .3, y, f), P(E + .3, y, f), P(E + .3, y + h, f), P(-E - .3, y + h, f), frame); quad(rock, P(-E - .3, y + h, f), P(E + .3, y + h, f), P(E + .3, y + h, -1), P(-E - .3, y + h, -1), frame); quad(rock, P(-E - .3, y, f), P(E + .3, y, f), P(E + .3, y, F), P(-E - .3, y, F), frame); }
+        for (const q of [-1, 1]) for (let k = 0; k < 4; k++) { const x = v => q * (E + v * 3.2), top = v => { const p = P(x(v), 0, -4), g = W.surface(p[0], p[2]) - y0; return Math.max(.4, Math.min(T - .3 - v * 1.6, g + .7)); }, f = v => F - .2 + v * .9; quad(rock, P(x(k), -2, f(k)), P(x(k), top(k), f(k)), P(x(k + 1), top(k + 1), f(k + 1)), P(x(k + 1), -2, f(k + 1)), stone[(k + 2) % 4]); quad(rock, P(x(k), top(k), f(k)), P(x(k), top(k), f(k) - 1), P(x(k + 1), top(k + 1), f(k + 1) - 1), P(x(k + 1), top(k + 1), f(k + 1)), frame); }
+      }
+    }
+    const m = geo(rock, api.look.surface.rock({ side: THREE.DoubleSide, flatShading: true }), true); painted.push([m.geometry, 'top']); G.add(m); G.add(geo(lamps, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide })));
+  }
+  function facade(base, glass, w, h) { // one texture tile: windows, plus the same tile with some of them lit
+    const make = night => {
+      const c = document.createElement('canvas'); c.width = c.height = 128; const g = c.getContext('2d'); g.fillStyle = night ? '#000' : base; g.fillRect(0, 0, 128, 128);
+      for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) { const on = (x * 5 + y * 3 + x * y) % 3 !== 0; g.fillStyle = night ? (on ? ['#ffd98a', '#ffefc4', '#ffc46b'][(x + y) % 3] : '#05080d') : glass; g.fillRect(x * 32 + 6, y * 32 + 7, 20, 19); if (!night) { g.fillStyle = '#ffffff30'; g.fillRect(x * 32 + 6, y * 32 + 7, 20, 6); } }
+      const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; return t;
+    };
+    const m = api.look.surface.facade({ map: make(false), emissiveMap: make(true), emissive: 0xffffff, emissiveIntensity: 0 });
+    lit.push(m); return m;
+  }
+  function city(G, plain) {
+    const looks = [['#c9d3dc', '#3b5d7c'], ['#d9c3a5', '#4a4038'], ['#8fb0c9', '#1f3a56'], ['#b85f4a', '#33242a'], ['#eae6dc', '#54758c'], ['#6f7f94', '#a9d2ee']].map(([a, b]) => facade(a, b)), faces = looks.map(() => ({ p: [], n: [], u: [] })), flat = [];
+    const roof = rgb(0x6d747c), walls = [0xf0e2c4, 0xe7b59a, 0xbfd6e0, 0xf4f1e8, 0xd9e0b8].map(rgb), tile = [0xa8483a, 0x7d4b3a, 0x4d5b6b, 0xb5563f, 0x5a6b4a].map(rgb);
+    const homes = api.houses, made = new Map(), stuff = api.look.surface.house(), parts = new Map(); let part, kinds;
+    const home = (id, c, far) => { const k = id + (far ? '~' : '') + c; if (!made.has(k)) { const g = Nature.house(homes[id + (far ? '~' : '')], c); painted.push([g, 'top']); made.set(k, g); } return made.get(k); };
+    const put = (k, ...a) => { const n = part.length; block(part, ...a); for (let i = n; i < part.length; i++) kinds.push(k); };
+    for (const b of W.boxes) {
+      if (b.kind === 'house' && homes) { // three kinds in five colours, from Blender
+        const id = ['cottage', 'family', 'farm'][Math.floor(b.x * 7 + b.z * 3 + 90000) % 3], m = new THREE.Mesh(home(id, b.c, true), stuff); m.position.set(b.x, W.height(b.x, b.z) - .05, -b.z); m.scale.set(b.w / 11, 1, b.d / 9.5); m.castShadow = m.receiveShadow = true; G.add(m); groups.push({ m, lod: [home(id, b.c), home(id, b.c, true)], x: b.x, z: b.z, r: 0, near: 380, far: 1700 }); continue;
+      }
+      const y0 = W.height(b.x, b.z) - 1, y1 = y0 + 1 + b.h, x0 = b.x - b.w / 2, x1 = b.x + b.w / 2, z0 = b.z - b.d / 2, z1 = b.z + b.d / 2;
+      const sides = [[x0, z0, x1, z0, 0, -1], [x1, z1, x0, z1, 0, 1], [x1, z0, x1, z1, 1, 0], [x0, z1, x0, z0, -1, 0]];
+      if (b.kind === 'tower') {
+        const f = faces[b.c % 6];
+        for (const [ax, az, bx, bz, nx, nz] of sides) {
+          const u = Math.max(1, Math.round(Math.hypot(bx - ax, bz - az) / 13)), v = Math.max(1, Math.round(b.h / 13));
+          for (const [x, y, z, s, t] of [[ax, y0, az, 0, 0], [bx, y0, bz, u, 0], [bx, y1, bz, u, v], [ax, y0, az, 0, 0], [bx, y1, bz, u, v], [ax, y1, az, 0, v]]) { f.p.push(x, y, -z); f.n.push(nx, 0, -nz); f.u.push(s, t); }
+        }
+        quad(flat, [x0, y1, z0], [x0, y1, z1], [x1, y1, z1], [x1, y1, z0], roof);
+        if (b.h > 30) for (const [a, w, h] of [[.18, .35, 3.5], [-.2, .2, 2.2]]) block(flat, b.x + b.w * a, y1, b.z + b.d * a, b.w * w, h, b.d * w, roof);
+        { // what makes a tower a building: shops with awnings, a ledge round the roof, balconies, boxes and tanks on top
+          const key = TV ? Math.floor((b.x + 1000) / 90) + ',' + Math.floor((b.z + 1000) / 90) : Math.floor((b.x + 1000) / 200) + ',' + Math.floor((b.z + 1000) / 260); if (!parts.has(key)) parts.set(key, [[], []]); [part, kinds] = parts.get(key); const r1 = i => { const v = Math.sin(b.x * 3.1 + b.z * 1.7 + i * 12.9) * 43758.5; return v - Math.floor(v); };
+          const stone2 = [0x9a958a, 0x7f8489, 0xb3a58e][b.c % 3], C = rgb(stone2), light2 = rgb(0xd8d6ce), dark2 = rgb(0x2c3238), glass2 = rgb(0x141d24), aw = [0xa83a32, 0x2f6a4c, 0x2c4f7c, 0xc08a2e][Math.floor(r1(1) * 4)], g0 = y0 + 1;
+          put(5, b.x, y0, b.z, b.w + .5, 5, b.d + .5, C); put(2, b.x, g0 + 4, b.z, b.w + .9, .35, b.d + .9, light2);
+          put(2, b.x, y1 - .3, b.z, b.w + .9, .5, b.d + .9, light2); for (const q of [-1, 1]) { put(0, b.x, y1 + .2, b.z + q * (b.d / 2 + .1), b.w + .5, .9, .25, light2); put(0, b.x + q * (b.w / 2 + .1), y1 + .2, b.z, .25, .9, b.d + .5, light2); }
+          for (const [ax, az, bx, bz, nx, nz] of sides) { const L = Math.hypot(bx - ax, bz - az), n = Math.max(1, Math.floor(L / 4.6)), ux = (bx - ax) / L, uz = (bz - az) / L; for (let i = 0; i < n; i++) { const t = (i + .5) * L / n, x = ax + ux * t + nx * .28, z = az + uz * t + nz * .28, w = L / n - 1, door = i === n >> 1; put(1, x, g0 + (door ? .05 : .55), z, ux ? w * (door ? .5 : 1) : .14, door ? 2.9 : 2.4, uz ? w * (door ? .5 : 1) : .14, glass2); for (const e of door ? [0] : [-.5, 0, .5]) put(6, x + ux * w * e, g0 + .5, z + uz * w * e, ux ? .1 : .22, 2.5, uz ? .1 : .22, dark2);
+              if ((i + b.c) % 2 === 0) { const y = g0 + 3.5, o = 1.25, e = w / 2 + .15, P = (s, d, h) => [x + ux * s + nx * d, h, z + uz * s + nz * d], k = part.length, A2 = rgb(aw), B3 = rgb(0xeae4d6); for (let j = 0; j < 6; j++) { const s0 = -e + j * e / 3, s1 = s0 + e / 3; quad(part, P(s0, o, y - .75), P(s0, 0, y), P(s1, 0, y), P(s1, o, y - .75), j % 2 ? A2 : B3); quad(part, P(s1, o, y - .95), P(s0, o, y - .95), P(s0, o, y - .75), P(s1, o, y - .75), j % 2 ? A2 : B3); } for (let j = k; j < part.length; j++) kinds.push(2); } }
+            if ((b.c === 1 || b.c === 4) && b.h < 60) { const N = Math.max(1, Math.round(L / 13)), H = b.h / Math.max(1, Math.round(b.h / 13)) / 4; for (let e = 0; e < N; e++) for (const q of [.125, .875]) for (let y = y0 + 1 + H * 1.95; y < y1 - H * .8; y += H) { const t = (e + q) * L / N, x = ax + ux * t + nx * .6, z = az + uz * t + nz * .6; put(2, x, y, z, ux ? 2.9 : 1.2, .16, uz ? 2.9 : 1.2, light2); put(6, x + nx * .56, y + .16, z + nz * .56, ux ? 2.9 : .07, .95, uz ? 2.9 : .07, rgb(0x59636b)); } } }
+          for (let i = 0; i < 4; i++) put(6, b.x + (r1(i + 3) - .5) * b.w * .7, y1, b.z + (r1(i + 9) - .5) * b.d * .7, 1.5, 1, 1.1, rgb(0xa9adb0)); if (b.h < 40) { const x = b.x + b.w * .22, z = b.z - b.d * .2; put(4, x, y1 + 1.4, z, 2.4, 2.6, 2.4, rgb(0x7a5a40)); for (const i of [-1, 1]) for (const j of [-1, 1]) put(6, x + i, y1, z + j, .14, 1.4, .14, dark2); } put(6, b.x - b.w * .3, y1, b.z, .09, 5 + 4 * r1(20), .09, dark2);
+        }
+      } else {
+        const col = b.kind === 'hangar' ? rgb(0xb9c4cc) : walls[b.c], top = b.kind === 'hangar' ? rgb(0x3f6f9e) : tile[b.c];
+        for (const [ax, az, bx, bz] of sides) quad(flat, [ax, y0, az], [ax, y1, az], [bx, y1, bz], [bx, y0, bz], col);
+        const m = b.z, up = y1 + b.d * .32, o = .7; // gabled roof
+        quad(flat, [x0 - o, y1 - .2, z0 - o], [x0 - o, up, m], [x1 + o, up, m], [x1 + o, y1 - .2, z0 - o], top); quad(flat, [x1 + o, y1 - .2, z1 + o], [x1 + o, up, m], [x0 - o, up, m], [x0 - o, y1 - .2, z1 + o], top);
+        const t = (x, s) => { const a = [x, y1, z0, ...col], c = [x, up, m, ...col], d = [x, y1, z1, ...col]; s ? flat.push(a, c, d) : flat.push(a, d, c); }; t(x1, true); t(x0, false);
+        if (b.kind === 'house') { block(flat, b.x, y0 + 1, z0 - .05, 1.4, 2.3, .1, rgb(0x5a3b2a)); for (const s of [-1, 1]) block(flat, b.x + s * b.w * .3, y0 + 2.2, z0 - .05, 1.6, 1.3, .1, rgb(0x9fd0ee)); }
+        else block(flat, b.x, y0 + 1, z0 - .1, b.w * .6, b.h * .7, .2, rgb(0x55616b));
+      }
+    }
+    faces.forEach((f, k) => { const b = new THREE.BufferGeometry(); b.setAttribute('position', new THREE.Float32BufferAttribute(f.p, 3)); b.setAttribute('normal', new THREE.Float32BufferAttribute(f.n, 3)); b.setAttribute('uv', new THREE.Float32BufferAttribute(f.u, 2)); const m = new THREE.Mesh(b, looks[k]); m.castShadow = m.receiveShadow = true; G.add(m); });
+    { const m = geo(flat, plain, true); painted.push([m.geometry, 'top']); G.add(m); }
+    for (const [l, k] of parts.values()) { const m = geo(l, stuff, true); m.geometry.setAttribute('mk', new THREE.Float32BufferAttribute(k, 1)); painted.push([m.geometry, 'top']); G.add(m); if (TV) { m.geometry.computeBoundingSphere(); const q = m.geometry.boundingSphere; groups.push({ m, lod: [m.geometry, m.geometry], x: q.center.x, z: -q.center.z, r: 0, near: 1e9, far: q.radius + 95 }); } else hide(m, 900); }
+  }
+  function block(out, x, y, z, w, h, d, c, yaw = 0) {
+    const s = Math.sin(yaw), k = Math.cos(yaw), P = (a, b, e) => { const u = a * w / 2, v = e * d / 2; return [x + u * k + v * s, y + b * h, z - u * s + v * k]; };
+    quad(out, P(-1, 0, -1), P(-1, 1, -1), P(1, 1, -1), P(1, 0, -1), c); quad(out, P(1, 0, 1), P(1, 1, 1), P(-1, 1, 1), P(-1, 0, 1), c);
+    quad(out, P(1, 0, -1), P(1, 1, -1), P(1, 1, 1), P(1, 0, 1), c); quad(out, P(-1, 0, 1), P(-1, 1, 1), P(-1, 1, -1), P(-1, 0, -1), c); quad(out, P(-1, 1, -1), P(-1, 1, 1), P(1, 1, 1), P(1, 1, -1), c);
+  }
+  function extras(G, plain) { // ramps, speed gates, pier, sea-side umbrellas
+    const out = [], a = rgb(0xffc93c), b = rgb(0xd3222a), w = rgb(0xf4f4ee), steel = rgb(0x5b6670);
+    for (const r of W.ramps) {
+      const s = Math.sin(r.yaw), c = Math.cos(r.yaw), y0 = W.height(r.x, r.z), N = 8, P = (t, q) => { const l = r.l * t, m = q * r.w / 2; return [r.x + s * l + c * m, y0 + r.h * t * (.55 + .45 * t), r.z + c * l - s * m]; }, D = p => [p[0], y0 - 1, p[2]];
+      for (let i = 0; i < N; i++) { const t = i / N, u = (i + 1) / N; for (let k = 0; k < 4; k++) quad(out, P(t, k / 2 - 1), P(u, k / 2 - 1), P(u, k / 2 - .5), P(t, k / 2 - .5), (i + k) % 2 ? a : b); quad(out, D(P(t, -1)), D(P(u, -1)), P(u, -1), P(t, -1), steel); quad(out, P(t, 1), P(u, 1), D(P(u, 1)), D(P(t, 1)), steel); }
+      quad(out, D(P(1, -1)), D(P(1, 1)), P(1, 1), P(1, -1), steel);
+    }
+    for (const g of W.cams) { const c = Math.cos(g.yaw), s = Math.sin(g.yaw), y = W.height(g.x, g.z), e = g.half + 1.2; for (const q of [-1, 1]) block(out, g.x + c * e * q, y, g.z - s * e * q, .5, 6.4, .5, steel, g.yaw); block(out, g.x, y + 6.2, g.z, e * 2 + .5, 1, .5, rgb(0x2f6fd6), g.yaw); block(out, g.x, y + 6.45, g.z, 3.2, .55, .7, w, g.yaw); }
+    block(out, 180, -.4, -664, 9, 1.2, 110, rgb(0xb08a5b)); for (let i = 0; i < 6; i++) for (const q of [-4, 4]) block(out, 180 + q, .8, -615 - i * 20, .3, 1.1, .3, w);
+    for (const e of W.events) { // start arches of the races
+      const g = e.start, c = Math.cos(g.yaw), n = Math.sin(g.yaw), y = W.height(g.x, g.z), u = e.half + 1.2; for (const q of [-1, 1]) block(out, g.x + c * u * q, y - .5, g.z - n * u * q, .6, 6.9, .6, b, g.yaw);
+      for (let k = 0; k < 12; k++) for (const v of [0, 1]) block(out, g.x + c * (k - 5.5) * u / 6, y + 6 + v * .7, g.z - n * (k - 5.5) * u / 6, u / 6, .7, .5, (k + v) % 2 ? w : rgb(0x15181c), g.yaw);
+    }
+    for (const r of W.repairs) { const y = W.height(r.x, r.z), t = rgb(0x24995a); block(out, r.x + 3, y - .4, r.z + 3, .3, 5, .3, steel); block(out, r.x + 3, y + 3.6, r.z + 3, 2.6, 2.6, .3, t); block(out, r.x + 3, y + 4.6, r.z + 3, 1.8, .55, .5, w); block(out, r.x + 3, y + 4, r.z + 3, .55, 1.8, .5, w); }
+    G.add(geo(out, plain, true));
+  }
+  /** Shapes for the things that can be knocked over: [parts], each a coloured cone or box. */
+  function shapes() {
+    const cone = (r0, r1, h, y, n, c, out) => { const C = rgb(c); for (let i = 0; i < n; i++) { const a = i / n * 6.283, b = (i + 1) / n * 6.283, p = (t, r, v) => [Math.sin(t) * r, v, Math.cos(t) * r]; quad(out, p(a, r0, y), p(a, r1, y + h), p(b, r1, y + h), p(b, r0, y), C); } return out; };
+    const S = { pine: [], tree: [], palm: [], cone: [], crate: [], ball: [], umbrella: [], snowman: [] };
+    // fuller trees: cones with ragged, drooping edges, and crowns made of several leafy balls
+    const wob = (i, j) => { const v = Math.sin(i * 12.9 + j * 78.2) * 43758.5; return v - Math.floor(v); };
+    cone(.3, .22, 1.8, 0, 7, 0x6b4a2f, S.pine); [[2.1, 1.25, 1.5], [1.75, 2.35, 1.45], [1.35, 3.45, 1.4], [.95, 4.5, 1.35], [.55, 5.45, 1.25]].forEach(([r, y, h], q) => { const n = 11, C = rgb(q % 2 ? 0x3a7a45 : 0x2f6b3f), D = rgb(0x1f4a2b), P = i => { const k = i % n, a = k / n * 6.283 + q, d = r * (.8 + .36 * wob(k, q)); return [Math.sin(a) * d, y - .28 * wob(k + 5, q), Math.cos(a) * d]; }; for (let i = 0; i < n; i++) { const u = P(i), v = P(i + 1), t = [0, y + h, 0], m = [0, y + .25, 0]; S.pine.push([...u, ...C], [...t, ...C], [...v, ...C]); S.pine.push([...v, ...D], [...m, ...D], [...u, ...D]); } });
+    cone(.3, .2, 2.8, 0, 7, 0x6b4a2f, S.tree); [[0, 3.6, 0, 1.75, 0x5c9b45], [1.05, 3.1, .4, 1.2, 0x4d8a3a], [-.95, 3.2, .6, 1.25, 0x55933f], [.1, 3.05, -1.1, 1.2, 0x4d8a3a], [-.2, 4.75, .1, 1.15, 0x6bab50]].forEach(([x, y, z, r, c], q) => { const b = new THREE.IcosahedronGeometry(r, 1).attributes.position.array, C = rgb(c), k = i => { const X = b[i], Y = b[i + 1], Z = b[i + 2], w = .82 + .36 * wob(Math.round(X * 9) + Math.round(Y * 7), Math.round(Z * 11) + q); return [x + X * w, y + Y * w * .92, z + Z * w, ...C]; }; for (let i = 0; i < b.length; i += 9) S.tree.push(k(i), k(i + 6), k(i + 3)); });
+    cone(.26, .16, 6, 0, 6, 0x9a7a52, S.palm); for (let k = 0; k < 7; k++) { const t = k / 7 * 6.283, s = Math.sin(t), c = Math.cos(t), C = rgb(k % 2 ? 0x4c9a48 : 0x3f8a42), m = [s * 1.7, 6.5, c * 1.7], e = [s * 3.2, 5.2, c * 3.2], w = .45; for (const f of [1, -1]) { const L = [m[0] + c * w, m[1] - .15, m[2] - s * w], R = [m[0] - c * w, m[1] - .15, m[2] + s * w], o = [0, 6, 0]; for (const tr of [[o, L, m], [o, m, R], [L, e, m], [m, e, R]]) S.palm.push(...(f > 0 ? tr : [tr[0], tr[2], tr[1]]).map(p => [...p, ...C])); } }
+    cone(.42, .1, .95, .05, 8, 0xff6a1f, S.cone); block(S.cone, 0, 0, 0, .9, .07, .9, rgb(0x2b2f33)); cone(.31, .22, .2, .35, 8, 0xffffff, S.cone);
+    block(S.crate, 0, 0, 0, 1.5, 1.5, 1.5, rgb(0xb8864b)); block(S.crate, 0, .55, 0, 1.56, .35, 1.56, rgb(0x8f6433));
+    for (let j = 0; j < 5; j++) { const p = v => [Math.sin(v / 5 * Math.PI) * .8, .8 - Math.cos(v / 5 * Math.PI) * .8], [r0, y0] = p(j), [r1, y1] = p(j + 1); for (let i = 0; i < 9; i++) { const a = i / 9 * 6.283, b = (i + 1) / 9 * 6.283; quad(S.ball, [Math.sin(a) * r0, y0, Math.cos(a) * r0], [Math.sin(a) * r1, y1, Math.cos(a) * r1], [Math.sin(b) * r1, y1, Math.cos(b) * r1], [Math.sin(b) * r0, y0, Math.cos(b) * r0], rgb([0xe5484d, 0xffffff, 0x2f9ed8][i % 3])); } }
+    block(S.umbrella, 0, 0, 0, .16, 2.7, .16, rgb(0xffffff)); for (let k = 0; k < 8; k++) { const t = k / 8 * 6.283, u = (k + 1) / 8 * 6.283, C = rgb(k % 2 ? 0xffffff : 0xd3222a); S.umbrella.push([0, 3.3, 0, ...C], [Math.sin(t) * 2.3, 2.5, Math.cos(t) * 2.3, ...C], [Math.sin(u) * 2.3, 2.5, Math.cos(u) * 2.3, ...C]); }
+    { const ball = (r, y, c) => { for (let j = 0; j < 5; j++) { const p = v => [Math.sin(v / 5 * Math.PI) * r, y - Math.cos(v / 5 * Math.PI) * r], [r0, y0] = p(j), [r1, y1] = p(j + 1); cone(r0, r1, y1 - y0, y0, 9, c, S.snowman); } };
+      ball(.75, .65, 0xf7fbff); ball(.55, 1.65, 0xf7fbff); ball(.38, 2.42, 0xf7fbff); cone(.42, .42, .06, 2.68, 9, 0x20252b, S.snowman); cone(.27, .25, .4, 2.72, 9, 0x20252b, S.snowman); cone(.28, .28, .1, 2.76, 9, 0xd3222a, S.snowman); cone(.45, .45, .16, 2, 9, 0xd3222a, S.snowman);
+      const o = rgb(0xff7a1a), t = [0, 2.42, -.8]; for (let k = 0; k < 5; k++) { const a = k / 5 * 6.283, b = (k + 1) / 5 * 6.283; S.snowman.push([Math.sin(b) * .08, 2.42 + Math.cos(b) * .08, -.34, ...o], [Math.sin(a) * .08, 2.42 + Math.cos(a) * .08, -.34, ...o], [...t, ...o]); } for (const q of [-.14, .14]) block(S.snowman, q, 2.5, -.36, .07, .07, .05, rgb(0x15181c)); }
+    return S;
+  }
+  /** Light falls on a crown as on one round thing, not on each flat piece. */
+  function soften(b, kind) {
+    if (kind === 'snowman' || kind === 'ball') { api.look.crease(b, .5); return; } if (kind !== 'pine' && kind !== 'tree') return;
+    const p = b.attributes.position.array, n = b.attributes.normal.array, y0 = kind === 'pine' ? 1.8 : 3.4, from = kind === 'pine' ? 1 : 1.9; for (let i = 0; i < p.length; i += 9) { if (Math.min(p[i + 1], p[i + 4], p[i + 7]) < from) continue; const down = n[i + 1] < -.2 && kind === 'pine'; for (let j = i; j < i + 9; j += 3) { let x = p[j], y = (p[j + 1] - y0) * (kind === 'pine' ? .35 : 1) + .3, z = p[j + 2]; if (down) y = -1; const l = Math.hypot(x, y, z) || 1; n[j] = n[j] * .35 + x / l * .65; n[j + 1] = n[j + 1] * .35 + y / l * .65; n[j + 2] = n[j + 2] * .35 + z / l * .65; } }
+  }
+  /** Flowers and fallen leaves: thousands of tiny things in a few draws, each shown only in its season. */
+  function decorate(G) {
+    const mat = api.look.surface.leaf({ side: THREE.DoubleSide }), make = (name, list, tri, colors, size) => {
+      const n = tri.length, p = [], c = []; for (const t of tri) { p.push(t[0], t[1], t[2]); c.push(...(t[3] || [1, 1, 1])); } const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(c, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(Array.from({ length: n }, () => [0, 1, 0]).flat(), 3));
+      const areas = new Map(); for (const q of list) { const k = Math.floor(q[0] / 300) + ',' + Math.floor(q[1] / 300); (areas.get(k) || areas.set(k, []).get(k)).push(q); } decor[name] = [];
+      for (const l of areas.values()) { const m = new THREE.InstancedMesh(g, mat, l.length); l.forEach((q, i) => { const f = size * (.7 + q[2] * .7); M4.compose(V.set(q[0], W.height(q[0], q[1]) + .05, -q[1]), Q.setFromEuler(E3.set(0, q[2] * 40, 0)), Sc.set(f, f, f)); m.setMatrixAt(i, M4); m.setColorAt(i, A.setHex(colors[Math.floor(q[2] * 977) % colors.length])); }); m.computeBoundingSphere(); m.visible = false; G.add(m); decor[name].push(m); }
+    }, stem = [.25, .6, .2], tri = [];
+    for (let k = 0; k < 5; k++) { const a = k / 5 * 6.283, b = a + .9; tri.push([0, .62, 0, [1, .95, .6]], [Math.sin(a) * .3, .72, Math.cos(a) * .3], [Math.sin(b) * .3, .72, Math.cos(b) * .3]); } tri.push([-.05, 0, 0, stem], [.05, 0, 0, stem], [0, .64, 0, stem]);
+    make('flowers', W.flowers, tri, [0xff5fa2, 0xffd23c, 0xffffff, 0xb06bff, 0xff4b3e, 0x6fb1ff], 1.25);
+    make('leaves', W.leaves, [[-.5, 0, 0], [0, .06, .42], [.55, 0, 0], [-.5, 0, 0], [.55, 0, 0], [0, .05, -.4]], [0xe07b22, 0xc8391f, 0xedb52f, 0xa85a26], .9);
+  }
+  /** Changes the season: colours a few pieces per frame, so the snow seems to spread and nothing stutters. */
+  function setSeason(k, now) {
+    season = api.weather.LIST[k]; const id = season.id; if (!root) return;
+    todo = painted.map(([g, kind]) => () => api.weather.paint(g, kind, id));
+    todo.push(() => { decor.flowers.forEach((m, i) => { m.visible = id === 'spring' || (id === 'summer' && i % 2 === 0); }); decor.leaves.forEach(m => { m.visible = id === 'autumn'; }); }, () => { for (const p of W.props) if (SEASONAL[p.k]) { p.off = !SEASONAL[p.k].includes(id); if (!p.down) setProp(p, p.x, p.y, p.z, 0, 0); } }, drawMap);
+    if (now) { todo.forEach(f => f()); todo = []; }
+  }
+  const SEASONAL = { snowman: ['winter'], umbrella: ['summer', 'spring'], ball: ['summer', 'spring'] };
+  const grid = new Map(), gk = (x, z) => Math.floor(x / 20) + ',' + Math.floor(z / 20);
+  function setProp(p, x, y, z, pitch, roll) { E3.set(pitch, -p.r, roll, 'YXZ'); M4.compose(V.set(x, y, -z), Q.setFromEuler(E3), p.off ? Sc.set(.001, .001, .001) : Sc.set(p.s, p.s, p.s)); p.mesh.setMatrixAt(p.slot, M4); p.mesh.instanceMatrix.needsUpdate = true; }
+  const GREEN = ['pine', 'tree', 'palm']; // groups: things standing together; near ones are drawn in full, far ones light, small ones not at all
+  function plant(G, plain, leafy) {
+    const S = shapes(), base = {}; for (const k in S) if (!GREEN.includes(k)) { base[k] = geo(S[k], plain).geometry; soften(base[k], k); painted.push([base[k], k]); }
+    const both = (kind, v, rule) => { const l = [0, 1, 2].map(q => Nature.make(kind, v, q)); if (!painted.some(p => p[0] === l[0])) l.forEach(g => painted.push([g, rule])); return l; };
+    const areas = (list, size, key) => { const m = new Map(); list.forEach((p, i) => { const k = key(p, i) + Math.floor(p.x / size) + ',' + Math.floor(p.z / size); (m.get(k) || m.set(k, []).get(k)).push(p); }); return m; };
+    W.props.forEach((p, i) => { p.v = i % 3; (grid.get(gk(p.x, p.z)) || grid.set(gk(p.x, p.z), []).get(gk(p.x, p.z))).push(p); });
+    for (const list of areas(W.props, TV ? 170 : 100, p => p.k + (GREEN.includes(p.k) ? p.v : '')).values()) {
+      const p0 = list[0], tree = GREEN.includes(p0.k), lod = tree ? both(p0.k, p0.v, p0.k) : null, m = new THREE.InstancedMesh(tree ? lod[2] : base[p0.k], tree ? leafy : plain, list.length); m.castShadow = true;
+      list.forEach((p, i) => { p.mesh = m; p.slot = i; p.y = W.height(p.x, p.z) - (tree ? .1 : 0); setProp(p, p.x, p.y, p.z, 0, 0); }); m.computeBoundingSphere(); m.boundingSphere.radius += 30; G.add(m);
+      if (tree) groups.push({ m, lod, x: list.reduce((a, p) => a + p.x, 0) / list.length, z: list.reduce((a, p) => a + p.z, 0) / list.length, r: TV ? 85 : 60, near: 45, far: TV ? 640 : 1100 });
+    }
+    // only to look at: bushes, tufts of grass and boulders, a car drives through or over them
+    let seed = 5; const rnd = (a, b) => { seed = seed * 16807 % 2147483647; return a + (b - a) * seed / 2147483647; }, small = { bush: [], grass: [], stone: [] }, town = (x, z) => x > -672 && x < -28 && z > -412 && z < 112 || W.inTown(x, z, 12), wet = (x, z, d) => { const w = W.water(x, z); return w && w.d < w.w + d; }, spot = (x, z, d) => !town(x, z) && z > -545 && !wet(x, z, 9) && !W.tube(x, z) && !W.boxes.some(b => Math.abs(b.x - x) < b.w / 2 + 1.5 && Math.abs(b.z - z) < b.d / 2 + 1.5);
+    for (let t = 0; t < 60000 && small.grass.length < 5200; t++) { const x = rnd(-970, 970), z = rnd(-540, 900), d = W.nearRoad(x, z).d; if (d < .9 || d > 26 || d > 10 && t % 3 || !spot(x, z) || W.height(x, z) > 50) continue; for (let k = 0; k < 4; k++) small.grass.push({ x: x + rnd(-1.6, 1.6) * (d < 2 ? .3 : 1), z: z + rnd(-1.6, 1.6) * (d < 2 ? .3 : 1), s: rnd(.7, 1.5), r: rnd(0, 6.28) }); }
+    { // the same in the wide land: along its roads
+      const more = TV ? 5200 : 8000, wide = W.roads.filter(r => ['highway', 'north', 'country', 'avenue'].includes(r.name) && r.pts.some(p => Math.max(Math.abs(p[0]), p[1]) > 1100)), line = wide.flatMap(r => r.pts.slice(0, -1).map((p, i) => [p, r.pts[i + 1], r.half])); let n = 0, b = 0;
+      for (let t = 0; t < 40000 && (n < more || b < 900); t++) { const [p, q, half] = line[Math.floor(rnd(0, line.length))], l = Math.hypot(q[0] - p[0], q[1] - p[1]) || 1, e = (rnd(0, 1) < .5 ? -1 : 1) * (half + (t % 4 ? rnd(1, 9) : rnd(4, 34))), x = p[0] + (q[1] - p[1]) / l * e, z = p[1] - (q[0] - p[0]) / l * e; if (Math.max(Math.abs(x), z) < 980) continue; const d = W.nearRoad(x, z).d; if (d < .9 || !spot(x, z) || W.height(x, z) > 70) continue;
+        if (n < more) for (let k = 0; k < 4; k++, n++) small.grass.push({ x: x + rnd(-1.6, 1.6) * (d < 2 ? .3 : 1), z: z + rnd(-1.6, 1.6) * (d < 2 ? .3 : 1), s: rnd(.7, 1.5), r: rnd(0, 6.28) }); if (d > 3 && t % 3 === 0 && b < 900) for (let k = 0; k < 2; k++, b++) small.bush.push({ x: x + rnd(-1.5, 1.5), z: z + rnd(-1.5, 1.5), s: rnd(.7, 1.7), r: rnd(0, 6.28) }); } }
+    const bushes = small.bush.length + 620; for (let t = 0; t < 30000 && small.bush.length < bushes; t++) { const x = rnd(-970, 970), z = rnd(-540, 900), d = W.nearRoad(x, z).d; if (d < 3 || d > 60 || !spot(x, z) || W.height(x, z) > 60) continue; const n = 1 + Math.floor(rnd(0, 3)); for (let k = 0; k < n; k++) small.bush.push({ x: x + rnd(-1.5, 1.5), z: z + rnd(-1.5, 1.5), s: rnd(.7, 1.7), r: rnd(0, 6.28) }); }
+    for (const p of W.river) if (p.z > -520) for (const q of [-1, 1]) for (let k = 0; k < 2; k++) if (rnd(0, 1) < .55) { const e = p.w + rnd(4, 9), x = p.x + q * e + rnd(-3, 3), z = p.z + rnd(-3, 3); if (W.nearRoad(x, z).d > 3) small.stone.push({ x, z, s: rnd(.25, 1.1), r: rnd(0, 6.28) }); }
+    for (let t = 0; t < 20000 && small.stone.length < 620; t++) { const x = rnd(-300, 960), z = rnd(260, 960), d = W.nearRoad(x, z).d; if (d < 4 || W.height(x, z) < 12 || W.tube(x, z)) continue; small.stone.push({ x, z, s: rnd(.3, 1.9), r: rnd(0, 6.28) }); }
+    for (let t = 0, n = 0; t < 30000 && n < 900; t++) { const x = rnd(-2800, 2800), z = rnd(1150, 2850), d = W.nearRoad(x, z).d; if (d < 4 || d > 90 && t % 4 || W.height(x, z) < 20 || W.tube(x, z)) continue; small.stone.push({ x, z, s: rnd(.3, 2.2), r: rnd(0, 6.28) }); n++; }
+    const rocky = plain; stones: for (let v = 0; v < 2; v++) { const g = Nature.stone(v); painted.push([g, 'top']); small['stone' + v] = g; }
+    for (const [kind, size, near, far] of [['grass', 70, 25, TV ? 72 : 95], ['bush', TV ? 150 : 110, 40, TV ? 210 : 330], ['stone', 150, 1e9, TV ? 260 : 420]]) for (const list of areas(small[kind], size, (_, i) => kind + i % 2).values()) {
+      const v = list === small[kind] ? 0 : list[0].r > 3.14 ? 1 : 0, lod = kind === 'stone' ? [small['stone' + v], small['stone' + v]] : both(kind, v, kind === 'grass' ? 'ground' : 'tree'), m = new THREE.InstancedMesh(lod[lod.length - 1], kind === 'stone' ? rocky : leafy, list.length);
+      list.forEach((p, i) => { E3.set(kind === 'stone' ? p.r : 0, p.r, 0); M4.compose(V.set(p.x, W.surface(p.x, p.z) - (kind === 'stone' ? .15 * p.s : .03), -p.z), Q.setFromEuler(E3), Sc.set(p.s, p.s, p.s)); m.setMatrixAt(i, M4); }); m.computeBoundingSphere(); m.receiveShadow = kind === 'stone'; G.add(m);
+      groups.push({ m, lod, x: m.boundingSphere.center.x, z: -m.boundingSphere.center.z, r: kind === 'stone' ? 0 : size * .5, near, far, kind });
+    }
+  }
+  let sorted = -1;
+  /** Chooses the full or the light version; a part of the groups each time. */
+  function detail(all) { const n = groups.length, c = api.camera.position; for (let k = all ? n : Math.ceil(n / 12); k--;) { sorted = (sorted + 1) % n; const g = groups[sorted], d = Math.hypot(g.x - c.x, g.z + c.z), e = (d - g.r) / (window.DriveTV ? .55 : api.look.light ? .8 : 1), want = e < g.near && !(TV && g.lod.length > 2) ? 0 : g.lod.length < 3 || e < g.near * 3.8 ? 1 : 2; /* weaker phones: fewer pieces */ if (g.m.geometry !== g.lod[want]) g.m.geometry = g.lod[want]; g.m.visible = d < g.far && !(g.kind === 'grass' && season && season.id === 'winter'); } }
+  /** Money boards: a printed panel on two legs. They break when a car goes through. */
+  function boardMesh(G, plain) {
+    const looks = {}; for (const [v, a, b] of [[1000, '#ffc93c', '#10263b'], [3000, '#d3222a', '#ffffff'], [5000, '#24995a', '#ffffff']]) {
+      const c = document.createElement('canvas'); c.width = 256; c.height = 144; const g = c.getContext('2d'); g.fillStyle = b; g.fillRect(0, 0, 256, 144); g.fillStyle = a; g.fillRect(8, 8, 240, 128); g.fillStyle = b; g.font = 'italic 900 66px Montserrat, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(v + ' $', 126, 76);
+      const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; looks[v] = new THREE.MeshBasicMaterial({ map: t });
+    }
+    const face = new THREE.PlaneGeometry(3.7, 2.1), back = face.clone().rotateY(Math.PI), wood = rgb(0x8a6239);
+    boardMeshes = W.boards.map((p, i) => {
+      const B = new THREE.Group(), h = W.height(p.x, p.z), legs = []; for (const q of [-1.3, 1.3]) block(legs, q, -.6, .0, .2, p.y + 1.6, .2, wood);
+      B.add(geo(legs, plain, true)); for (const [g, z] of [[face, .07], [back, -.07]]) { const m = new THREE.Mesh(g, looks[p.v]); m.position.set(0, p.y + 1.75, z + (z > 0 ? .1 : -.1)); B.add(m); }
+      B.position.set(p.x, h, -p.z); B.rotation.y = -p.yaw; B.visible = !save.found.includes(i); G.add(B); return B;
+    });
+  }
+  /** Small coloured pieces that fly: boards, glass, car parts, confetti. */
+  function burst(n, x, y, z, vx, vz, cols, up = 6, spread = 5, size = .3, slow = 1) {
+    for (let k = 0; k < n; k++) { const r = () => Math.random() - .5; pieces.push({ x: x + r() * 2, y: y + r() * 1.4, z: z + r() * 2, vx: vx + r() * spread, vz: vz + r() * spread, vy: up * (.4 + Math.random() * .8), a: r() * 6, w: r() * 16, s: size * (.5 + Math.random()), c: cols[k % cols.length], t: 0, slow }); }
+    if (pieces.length > 220) pieces.splice(0, pieces.length - 220);
+  }
+  const beam = (G, r, h, color) => { const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, 24, 1, true), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: .28, side: THREE.DoubleSide, depthWrite: false })); G.add(m); return m; };
+  function skyDome(G) {
+    sky = new THREE.Mesh(new THREE.SphereGeometry(1500, 24, 14), new THREE.ShaderMaterial({
+      side: THREE.BackSide, depthWrite: false, fog: false, uniforms: { top: { value: new THREE.Color() }, low: { value: new THREE.Color() }, sun: { value: new THREE.Vector3() }, glow: { value: new THREE.Color() }, night: { value: 0 } },
+      vertexShader: 'varying vec3 d;void main(){d=normalize(position);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+      fragmentShader: `varying vec3 d;uniform vec3 top,low,sun,glow;uniform float night;
+        float h(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5);}
+        float n(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y);}
+        void main(){vec3 v=normalize(d);float y=max(v.y,0.);vec3 c=mix(low,top,pow(y,.55));float s=max(dot(v,normalize(sun)),0.);
+        c+=glow*(pow(s,6.)*.35+pow(s,60.)*.5)+vec3(1.,.93,.78)*smoothstep(.9991,.9997,s)*(1.-night)*9.;
+        if(v.y>.03){vec2 p=v.xz/(v.y+.12)*1.3;float k=n(p*1.2)*.6+n(p*2.7)*.3+n(p*6.)*.1;k=smoothstep(.52,.78,k)*smoothstep(.03,.2,v.y);c=mix(c,mix(vec3(1.),low+glow*.3,.35+.4*night),k*.75);
+        vec2 q=floor(v.xz/(v.y+.3)*90.);c+=vec3(step(.9965,h(q)))*night*(1.-k);}
+        gl_FragColor=vec4(c,1.);\n#include <tonemapping_fragment>\n#include <colorspace_fragment>\n}`,
+    })); sky.frustumCulled = false; sky.renderOrder = -1; G.add(sky);
+  }
+  function build() {
+    const G = root = new THREE.Group(), plain = api.look.surface.plain(), leafy = api.look.surface.foliage();
+    G.add(terrain(api.look.surface.ground())); { tarmac = api.look.surface.road(); for (const m of roadMesh(tarmac)) { painted.push([m.geometry, 'road']); G.add(m); hide(m, 2100); } }
+    city(G, plain); structures(G, plain); extras(G, plain); plant(G, plain, leafy); boardMesh(G, plain); for (const m of Ads.build(W.ads, plain, TV ? 260 : 400, 'free')) G.add(m); { const up = new Set(Ads.scene.free.map(p => p.id)); for (const p of W.ads) if (p.post && !up.has(p.id)) p.post.top = -1e9; } /* no post where no board stands */ skyDome(G); animals(G);
+    for (const r of W.repairs) { const m = beam(G, 4, 1.6, 0x3fe08a); m.position.set(r.x, W.height(r.x, r.z) + .7, -r.z); beams.push(m); }
+    { const out = [], w = rgb(0xffffff), k0 = rgb(0x15181c); for (const q of [-1, 1]) block(out, 9 * q, -.5, 0, .6, 7.4, .6, rgb(0x24995a)); for (let k = 0; k < 18; k++) for (const v of [0, 1, 2]) block(out, k - 8.5, 5.5 + v * .7, 0, 1, .7, .4, (k + v) % 2 ? w : k0); finish = geo(out, plain, true); finish.visible = false; G.add(finish); }
+    bits = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, .16), new THREE.MeshLambertMaterial(), 220); bits.setColorAt(0, new THREE.Color(1, 1, 1)); bits.frustumCulled = false; bits.count = 0; G.add(bits);
+    puffy = api.look.Puffs(110); G.add(puffy.mesh); marks2 = api.look.Tracks(260); G.add(marks2.mesh);
+    water = new THREE.Mesh(new THREE.PlaneGeometry(9000, 4000, 1, 1), api.look.surface.water()); water.rotation.x = -Math.PI / 2; water.position.set(0, -.75, 2588); G.add(water);
+    G.add(horizon()); river(G); decorate(G);
+    roadLamp = new THREE.SpotLight(0xfff0cc, 0, 130, .62, .7, 1.05); G.add(roadLamp, roadLamp.target);
+    drawMap(); return G;
+  }
+
+  // ---------- map ----------
+  const MS = 2048, SPAN = 6160, TOP = 3000, mp = (x, z) => [(x + SPAN / 2) / SPAN * MS, (TOP - z) / SPAN * MS], MH = Math.ceil((TOP + 1000) / SPAN * MS), px = MS / SPAN; // px: dots for a metre
+  function drawMap() {
+    const c = mapImage = document.createElement('canvas'); c.width = MS; c.height = MH; const g = c.getContext('2d');
+    const land = season ? season.map : ['#7fae5c', '#4f8a48'], snowy = season && season.id === 'winter'; g.fillStyle = land[0]; g.fillRect(0, 0, MS, MS); g.fillStyle = land[1]; for (const [x0, z0, x1, z1] of [[-1060, 180, -520, 900], [-2850, 500, -1060, 1400], [-1900, 1150, 1900, 2850]]) g.fillRect(...mp(x0, z1), (x1 - x0) * px, (z1 - z0) * px);
+    for (let x = -3080; x < 3080; x += 24) for (let z = 330; z < TOP; z += 24) { const h = W.height(x, z); if (h > (Math.max(Math.abs(x), z) > 1100 ? 34 : 14)) { const v = Math.min(235, 120 + h); g.fillStyle = `rgb(${v},${v + 3},${v - 4})`; g.fillRect(...mp(x, z), 9, 9); } }
+    g.fillStyle = '#ecd9a4'; g.fillRect(0, mp(0, -548)[1], MS, 80 * px + 1); g.fillStyle = '#3e93c9'; g.fillRect(0, mp(0, W.SEA)[1], MS, MS);
+    g.fillStyle = '#aab3b8'; for (const [x0, z0, x1, z1] of [[-662, -402, -38, 102], ...W.TOWNS.map(t => [t.x0 - 8, t.z0 - 8, t.x1 + 8, t.z1 + 8])]) g.fillRect(...mp(x0, z1), (x1 - x0) * px, (z1 - z0) * px);
+    g.fillStyle = '#7b858e'; for (const q of W.boxes) { const u = mp(q.x - q.w / 2, q.z + q.d / 2); g.fillRect(...u, q.w * px, q.d * px); }
+    g.lineJoin = g.lineCap = 'round'; g.strokeStyle = '#3e93c9'; g.lineWidth = 8; g.beginPath(); W.river.forEach((q, i, l) => g[i && !l[i - 1].end ? 'lineTo' : 'moveTo'](...mp(q.x, q.z))); g.stroke(); for (const r of W.roads) { g.strokeStyle = r.dirt ? '#b98f5f' : snowy ? '#55606b' : '#fff'; g.lineWidth = r.name === 'turn' ? 3 : Math.max(4.6, r.half * .75); g.beginPath(); r.pts.forEach((p, i) => g[i ? 'lineTo' : 'moveTo'](...mp(p[0], p[1]))); if (r.loop) g.closePath(); g.stroke(); }
+  }
+  function marks(g, s) {
+    const dot = (x, z, r, c) => { const p = mp(x, z); g.fillStyle = c; g.beginPath(); g.arc(p[0], p[1], r * s, 0, 7); g.fill(); };
+    W.ramps.forEach(r => dot(r.x, r.z, 2.4, '#8a2a1c')); W.cams.forEach(c => dot(c.x, c.z, 2.4, '#2f6fd6')); W.boards.forEach((p, i) => { if (save.found.includes(i)) return; dot(p.x, p.z, p.v === 1000 ? 4.6 : p.v === 3000 ? 5.4 : 6.4, '#fff'); dot(p.x, p.z, p.v === 1000 ? 3.5 : p.v === 3000 ? 4.3 : 5.2, '#ff1fc7'); }); W.repairs.forEach(r => dot(r.x, r.z, 3.6, '#24995a'));
+    if (race) { g.strokeStyle = '#ff7a1a'; g.lineWidth = 3.4 * s; g.lineJoin = 'round'; g.beginPath(); race.path.forEach((p, i) => g[i ? 'lineTo' : 'moveTo'](...mp(p[0], p[1]))); g.stroke(); rivals.forEach(c => dot(c.x, c.z, 3.6, '#' + c.color.toString(16).padStart(6, '0'))); }
+    else W.events.forEach(e => { const p = mp(e.start.x, e.start.z), r = 5 * s; g.fillStyle = '#ff7a1a'; g.strokeStyle = '#fff'; g.lineWidth = 1.4 * s; g.beginPath(); g.rect(p[0] - r, p[1] - r, r * 2, r * 2); g.fill(); g.stroke(); }); if (friend) dot(friend.x, friend.z, 4, '#1d4fa8');
+    const p = mp(me.x, me.z); g.save(); g.translate(...p); g.rotate(me.yaw); g.fillStyle = '#ff3b30'; g.strokeStyle = '#fff'; g.lineWidth = 1.6 * s; g.beginPath(); g.moveTo(0, -8 * s); g.lineTo(5.5 * s, 6 * s); g.lineTo(-5.5 * s, 6 * s); g.closePath(); g.fill(); g.stroke(); g.restore();
+  }
+  function miniMap() {
+    const c = $('fmap'), g = c.getContext('2d'), k = .4528 / px, p = mp(me.x, me.z); g.setTransform(1, 0, 0, 1, 0, 0); g.fillStyle = me.z < -600 ? '#3e93c9' : '#7d8f78'; g.fillRect(0, 0, 208, 208);
+    g.translate(104, 124); g.scale(k, k); g.rotate(-me.yaw); g.translate(-p[0], -p[1]); g.drawImage(mapImage, 0, 0); marks(g, .95);
+    // the way to the nearest money board: an arrow at the edge, or a ring round it when it is on the map
+    g.setTransform(1, 0, 0, 1, 0, 0); let best = null; W.boards.forEach((b, i) => { if (save.found.includes(i)) return; const d = Math.hypot(b.x - me.x, b.z - me.z); if (!best || d < best.d) best = { d, b }; }); if (!best || race) return;
+    const u = px * k, a = Math.atan2(best.b.x - me.x, best.b.z - me.z) - me.yaw, X = 104 + Math.sin(a) * best.d * u, Y = 124 - Math.cos(a) * best.d * u, q = 1 + .18 * Math.sin(performance.now() / 160);
+    g.strokeStyle = '#fff'; g.fillStyle = '#ff1fc7'; g.lineWidth = 4;
+    if (X > 12 && X < 196 && Y > 12 && Y < 178) { g.beginPath(); g.arc(X, Y, 13 * q, 0, 7); g.lineWidth = 3.5; g.stroke(); }
+    else { const f = Math.min(...[[X - 104, 84], [104 - X, 84], [Y - 124, 48], [124 - Y, 104]].map(([v, m]) => v > 0 ? m / v : 9)); g.save(); g.translate(104 + (X - 104) * f, 124 + (Y - 124) * f); g.rotate(a); g.scale(q, q); g.beginPath(); g.moveTo(0, -16); g.lineTo(12, 11); g.lineTo(0, 5); g.lineTo(-12, 11); g.closePath(); g.stroke(); g.fill(); g.restore(); }
+    g.fillStyle = '#10263bd9'; g.fillRect(0, 178, 208, 30); g.fillStyle = '#fff'; g.font = '800 23px Montserrat, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(`${best.b.v / 1000} 000 $: ${Math.round(best.d / 10) * 10} m`, 104, 194);
+  }
+  /** The map of the pause: the whole world, or (tap it) the part round the car. */
+  let whole = true;
+  function bigMap(turn) { if (turn) whole = !whole; const c = $('bmap'), g = c.getContext('2d'), H = MH / MS, s = whole ? 1000 / MS : 1000 / MS * 2.6, p = mp(me.x, me.z); c.width = 1000; c.height = Math.ceil(1000 * H); const x = whole ? 0 : clamp(p[0] - 500 / s, 0, MS - 1000 / s), z = whole ? 0 : clamp(p[1] - 500 * H / s, 0, MH - 1000 * H / s); g.setTransform(s, 0, 0, s, -x * s, -z * s); g.drawImage(mapImage, 0, 0); marks(g, 1.9 / s); g.font = `700 ${22 / s}px Montserrat, sans-serif`; g.textAlign = 'center'; g.lineWidth = 5 / s; g.strokeStyle = '#ffffffd9'; g.fillStyle = '#10263b'; for (const [n, a, b] of [['Şəhər', -350, 160], ['Günəşli', 1840, 480], ['Yaşıl kənd', -2020, 520], ['Aerodrom', 1840, -230], ['Dağlar', 250, 620], ['Şimal dağları', -60, 1900], ['Meşə', -800, 760], ['Dəniz', -300, -820]]) { const q = mp(a, b); g.strokeText(n, ...q); g.fillText(n, ...q); } g.setTransform(1, 0, 0, 1, 0, 0); }
+
+  // ---------- light through the day ----------
+  const TIMES = [ // [part of the cycle, sky top, horizon, sun, sun power, sky light, height, night]
+    [0, 0x3f8fe0, 0xbfe2f7, 0xfff3dc, 2.7, 2.1, .85, 0], [.42, 0x3f8fe0, 0xbfe2f7, 0xfff3dc, 2.7, 2.1, .7, 0], [.56, 0x4a63a8, 0xffb27a, 0xffa45c, 2.4, 1.5, .2, .1], [.66, 0x2b2f66, 0xe2776a, 0xff7a4a, 1.2, 1.15, .1, .45],
+    [.74, 0x0f1a3c, 0x33406e, 0x9db4ff, .75, 1.25, .6, 1], [.88, 0x0f1a3c, 0x33406e, 0x9db4ff, .75, 1.25, .6, 1], [.95, 0x5a7fc0, 0xffc9a0, 0xffc48a, 1.6, 1.4, .2, .3], [1, 0x3f8fe0, 0xbfe2f7, 0xfff3dc, 2.7, 2.1, .85, 0],
+  ];
+  const A = new THREE.Color(), B2 = new THREE.Color(), blend = (a, b, t) => A.setHex(a).lerp(B2.setHex(b), t);
+  let night = 0, envNow = ''; const d2 = new THREE.Vector3(), SC = new THREE.Color();
+  function daylight(sun, hemi, scene) {
+    const u = (clock % 360) / 360, i = Math.max(1, TIMES.findIndex(t => t[0] > u)), a = TIMES[i - 1], b = TIMES[i], t = (u - a[0]) / (b[0] - a[0]), f = k => a[k] + (b[k] - a[k]) * t;
+    night = f(7); const y = f(6), U = sky.material.uniforms;
+    U.top.value.copy(blend(a[1], b[1], t)); U.low.value.copy(blend(a[2], b[2], t)); scene.fog.color.copy(A); U.glow.value.copy(blend(a[3], b[3], t)); sun.color.copy(A); U.night.value = night;
+    sun.intensity = f(4); hemi.intensity = f(5); hemi.color.setHex(night > .5 ? 0x8fa3e0 : 0xe6eef2); hemi.groundColor.setHex(0x9a9a86);
+    const d = d2.set(-.75, y, .55).normalize(); U.sun.value.copy(d); sun.position.set(me.x + d.x * 95 + Math.sin(me.yaw) * 13, me.y + Math.max(.3, d.y) * 95, -me.z + d.z * 95 - Math.cos(me.yaw) * 13); sun.target.position.set(me.x + Math.sin(me.yaw) * 13, me.y, -me.z - Math.cos(me.yaw) * 13);
+    const grey = api.weather.grey; if (grey > .01) { // clouds
+      const g1 = B2.setHex(season.id === 'winter' ? 0xb9c7d3 : 0x7d8a96), n = 1 - .82 * night; g1.multiplyScalar(n); U.top.value.lerp(g1, grey * .85); U.low.value.lerp(g1.multiplyScalar(1.18), grey * .85); scene.fog.color.lerp(g1, grey * .85); U.glow.value.multiplyScalar(1 - .85 * grey); sun.intensity *= 1 - .55 * grey; hemi.intensity *= 1 + .12 * grey; }
+    scene.fog.near = 330 - 240 * grey; scene.fog.far = 2900 - 2050 * grey;
+    const T = W.tube(me.x, me.z), into = T && Math.abs(T.side) < T.tube.half + 1 && T.end > 0 ? Math.min(1, T.end / 14) : 0; cave += (into - cave) * .12; sun.intensity *= 1 - .8 * cave; hemi.intensity *= 1 - .45 * cave;
+    for (const m of lit) m.emissiveIntensity = night * 2.6;
+    api.look.environment(U.top.value, U.low.value, B2.setHex({ spring: 0x5d7a3a, summer: 0x5f7440, autumn: 0x7a6536, winter: 0x7e8d9a }[season.id]).multiplyScalar(1 - .85 * night), d2, SC.copy(sun.color).multiplyScalar(sun.intensity / 2.7), envNow !== season.id); envNow = season.id;
+    water.material.color.setHex(season.id === 'winter' ? 0x24566f : season.id === 'autumn' ? 0x22586f : 0x1d6f9c).lerp(B2.setHex(0x0b1c33), night);
+    const s = Math.sin(me.yaw), c = -Math.cos(me.yaw); roadLamp.intensity = Math.max(night, cave, api.weather.wet * .35) * 260; roadLamp.position.set(me.x + s * 1.5, me.y + 1.3, -me.z + c * 1.5); roadLamp.target.position.set(me.x + s * 30, me.y - .5, -me.z + c * 30);
+  }
+
+  // ---------- playing ----------
+  const dollars = n => Math.round(n).toLocaleString('az').replace(/,/g, ' ') + ' $';
+  /** Money for something just done. Things done one after another without a crash multiply it, up to five times. */
+  function points(n, text, flat) {
+    api.refill(flat ? .5 : .35);
+    if (!flat) { chain = chainAt > 0 ? Math.min(5, chain + 1) : 1; chainAt = 6; n = Math.round(n * chain / 10) * 10; }
+    save.money += n; save.earned += n; sum.points += n; gain = gainAt > 0 ? gain + n : n; gainAt = 2.6; keep();
+    if (text) api.say(text + '\n+' + dollars(n) + (!flat && chain > 1 ? '  ×' + chain : ''), 1700, true);
+  }
+  const PRICE = { tuner: 15000, muscle: 22000, offroad: 28000, racer: 45000, supercar: 70000, monster: 90000 };
+  let garage = []; // the cars of geo.json
+  const nextCar = () => garage.filter(c => !save.own.includes(c.id)).sort((a, b) => PRICE[a.id] - PRICE[b.id])[0];
+  /** Buys a car, or a paint colour for one. Returns true if there was enough money. */
+  function buy(id, color) { const cost = color === undefined ? PRICE[id] : 2000; if (save.money < cost) return false; save.money -= cost; if (color === undefined) save.own.push(id); else save.paint[id] = color; keep(); api.chime(); return true; }
+  const say = (t, ms) => { sum.voice = sum.t + ms / 1000; api.say(t, ms, true); };
+  function enter(cars, mine) {
+    garage = cars; if (!root) build();
+    api.camera.far = 5600; api.camera.updateProjectionMatrix(); api.scene.add(root); trail = []; falling = []; pieces = []; puffs = []; region = ''; camHit = {}; race = null; rest = {}; damage = chain = chainAt = gainAt = towed = sunk = 0; dry = []; hereAt = nearAt = 0; passed.clear(); finish.visible = false;
+    sum = { t: 0, dist: 0, boards: 0, crashes: 0, races: 0, wins: 0, near: 0, voice: 0, points: 0, jumps: 0, best: 0, knocked: 0, frames: [], top: 0 };
+    const car = (cfg, x, z, yaw, color) => { const c = Sim.make(cfg, x, z, yaw); c.color = color; c.wide = cfg.id === 'monster' ? 3.1 : 2.15; W.settle(c, 1 / 60); return c; };
+    me = car(mine, W.home.x + 3, W.home.z, W.home.yaw, save.paint[mine.id] === undefined ? mine.color : save.paint[mine.id]);
+    friend = car(cars.find(c => c.id === (mine.id === 'suv' ? 'offroad' : 'suv')), W.home.x - 3, W.home.z - 9, 0, 0x2F6FD6); friend.cfg.grip = 40; friend.cfg.acc = 20; friend.cfg.top = 260;
+    const kinds = ['sedan', 'suv', 'tuner', 'muscle', 'offroad', 'sports', 'monster'], cols = [0xe9e6dd, 0x3c5f8a, 0xe23d8f, 0x23262b, 0x4f7a3a, 0xf2b21b, 0x2e9e3e, 0xb9c4cc, 0x8b2f2f];
+    if (!tracks.length) tracks = W.loops.map(l => Sim.track(l));
+    traffic = []; for (let i = 0; i < 10; i++) { const c = car(cars.find(q => q.id === kinds[i % 7]), 0, 0, 0, cols[(i * 4 + (i >> 2)) % 9]); c.cfg.grip = 30; c.pace = 13 + i * 5 % 9; traffic.push(c); } traffic.forEach(c => { c.x = 5000; }); traffic.forEach(c => bring(c, 70, 460));
+    rivals = ['racer', 'muscle', 'tuner'].map((id, k) => { const c = car(cars.find(q => q.id === id), 4000 + k * 20, 4000, 0, [0xffb000, 0x7a2fd0, 0x12a5b5][k]); c.idle = true; c.name = ['Rüstəm', 'Leyla', 'Orxan'][k]; c.cfg.grip = 40; c.cfg.acc = 20; c.cfg.top = 300; return c; });
+    W.props.forEach(p => { if (p.down) { p.down = false; setProp(p, p.x, p.y, p.z, 0, 0); } });
+    detail(true); return { me, others: [friend, ...rivals, ...traffic] };
+  }
+  /** Puts a car of the traffic on some road between lo and hi metres from the player, in either direction. */
+  let nearAt = 0, close = [];
+  function bring(c, lo, hi) {
+    if (!(hereAt > sum.t)) { hereAt = sum.t + 1; here = W.loops.map((l, k) => l.some(p => Math.abs(p[0] - me.x) < 45 && Math.abs(p[1] - me.z) < 45) ? k : -1).filter(k => k >= 0); } // the routes of the road the player is on
+    if (!(nearAt > sum.t)) { nearAt = sum.t + 1.5; close = W.loops.map((l, k) => { const o = []; l.forEach((p, i) => { if (Math.abs(p[0] - me.x) < 480 && Math.abs(p[1] - me.z) < 480) o.push(i); }); return o; }); }
+    const some = close.map((l, k) => l.length ? k : -1).filter(k => k >= 0); if (!some.length) return false;
+    for (let t = 0; t < 60; t++) {
+      const own = here.filter(k => close[k].length), k = own.length && Math.random() < .6 ? own[Math.floor(Math.random() * own.length)] : some[Math.floor(Math.random() * some.length)]; if (race && race.e.half < 6 && (k === 4 || k === 5)) continue; const l = W.loops[k], i = close[k][Math.floor(Math.random() * close[k].length)], a = l[i], d = Math.hypot(a[0] - me.x, a[1] - me.z); if (d < lo || d > hi || traffic.some(o => o !== c && Math.hypot(o.x - a[0], o.z - a[1]) < 95)) continue;
+      if (lo > 100 && d < 235 && (a[0] - me.x) * Math.sin(me.yaw) + (a[1] - me.z) * Math.cos(me.yaw) > 0) continue; // not in plain sight
+      const b = l[(i + 1) % l.length], g = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, lane = k === 2 || k === 3 ? 2.7 : k === 4 || k === 5 ? 2.2 : 3.2, u = [(b[0] - a[0]) / g, (b[1] - a[1]) / g];
+      Object.assign(c, { x: a[0] + u[1] * lane, z: a[1] - u[0] * lane, yaw: Math.atan2(u[0], u[1]), v: c.pace * .8, i, run: 0, laps: 0, T: tracks[k], lane, y: undefined, stun: 0, wait: 0, dodge: 0 }); if (c.dented) { api.mend(c); c.dented = false; } W.settle(c, 1 / 60); return true;
+    }
+    return false;
+  }
+  function leave() { api.camera.far = 3400; api.camera.updateProjectionMatrix(); api.scene.remove(root); api.scene.fog.near = 260; api.scene.fog.far = 1550; }
+  /** What happened on this drive, for the measurements. */
+  const report = () => { const f = sum.frames.slice().sort((a, b) => b - a), avg = f.reduce((a, b) => a + b, 0) / (f.length || 1); return { type: 'free', total: +sum.t.toFixed(0), km: +(sum.dist / 1000).toFixed(2), boardsNew: sum.boards, boardsAll: save.found.length, crashes: sum.crashes, races: sum.races, wins: sum.wins, splashes: sum.wet || 0, near: sum.near, overtakes: sum.over || 0, money: save.money, slowed: +(sum.slowed || 0).toFixed(1), points: sum.points, jumps: sum.jumps, bestJump: +sum.best.toFixed(1), knocked: sum.knocked, topKmh: +sum.top.toFixed(0), triangles: api.stats(), fps: +(1000 / avg).toFixed(1), fpsLow: +(1000 / (f[Math.floor(f.length * .01)] || avg)).toFixed(1) }; };
+
+  function knock(c, mine) {
+    const s = Math.sin(c.yaw), k = Math.cos(c.yaw), x = c.x + s * 1.4, z = c.z + k * 1.4;
+    for (let i = -1; i < 2; i++) for (let j = -1; j < 2; j++) for (const p of grid.get((Math.floor(x / 20) + i) + ',' + (Math.floor(z / 20) + j)) || []) {
+      if (p.down || p.off || Math.abs(p.x - x) > 2 || Math.abs(p.z - z) > 2.2 || c.y > p.y + 2.5) continue;
+      const v = Math.abs(c.v); if (v < 2) continue;
+      const tree = false; if (p.k === 'pine' || p.k === 'tree' || p.k === 'palm') continue; // solid, see world.js
+      p.down = true; if (tree) c.v *= .9;
+      const f = Math.sign(c.v); falling.push({ p, t: 0, tree, x: p.x, y: p.y, z: p.z, vx: s * c.v * (tree ? 0 : .9) + (Math.sin(p.r * 9)) * 2.5, vz: k * c.v * (tree ? 0 : .9) + Math.cos(p.r * 9) * 2.5, vy: tree ? 0 : 4 + v * .16, a: 0, dir: c.yaw + (f < 0 ? Math.PI : 0), w: tree ? 0 : 5 + v * .2 });
+      if (mine) { sum.knocked++; save.money += 20; save.earned += 20; sum.points += 20; gain = gainAt > 0 ? gain + 20 : 20; gainAt = 2.6; api.thud(.25); }
+    }
+  }
+  function fallAll(dt) {
+    falling = falling.filter(f => {
+      f.t += dt; const p = f.p;
+      if (f.tree) { f.w += 3.4 * dt * (1 + f.a); f.a = Math.min(1.45, f.a + f.w * dt); const d = f.dir + p.r; setProp(p, f.x, f.y - Math.max(0, f.t - 5) * 1.2, f.z, -Math.cos(d) * f.a, -Math.sin(d) * f.a); }
+      else { f.vy -= 17 * dt; f.x += f.vx * dt; f.z += f.vz * dt; f.y += f.vy * dt; const g = W.height(f.x, f.z); if (f.y < g) { f.y = g; f.vy = Math.abs(f.vy) * .4; f.vx *= .7; f.vz *= .7; f.w *= .6; if (f.vy < 1) { f.vy = 0; f.w = 0; } } f.a += f.w * dt; setProp(p, f.x, f.y, f.z, f.a, f.a * .6); }
+      if (f.t < 22 || Math.hypot(p.x - me.x, p.z - me.z) < 70) return true; // stands up again when nobody is looking
+      p.down = false; setProp(p, p.x, p.y, p.z, 0, 0); return false;
+    });
+  }
+  /** Steering towards a money board that stands ahead: helps to hit it, on the road or off it. */
+  function aimAtBoard(i, help) {
+    if (help <= 0 || me.v < 6 || race) return false;
+    const calm = !(i.q > .4), onRoad = W.nearRoad(me.x, me.z).d < 0; let best = null, low = calm && onRoad ? .13 : .3; // on the road only a clear aim counts, so that bends stay bends
+    const s = Math.sin(me.yaw), c = Math.cos(me.yaw), wish = clamp(i.s, -.7, .7) * .5;
+    W.boards.forEach((b, k) => {
+      const dx = b.x - me.x, dz = b.z - me.z; if (Math.abs(dx) > 75 || Math.abs(dz) > 75 || save.found.includes(k)) return;
+      const ahead = dx * s + dz * c, side = dx * c - dz * s; if (ahead < 5 || ahead > 75) return;
+      const a = Math.atan2(side, ahead); if (Math.abs(a) > .6 || (Math.abs(a) > .05 && Math.abs(i.s) < .08) || a * i.s < -.004) return;
+      const score = Math.abs(a - wish); if (score < low) { low = score; best = { a, d: Math.hypot(side, ahead) }; }
+    });
+    if (!best) return false;
+    const want = clamp(Math.atan(2 * me.cfg.base * Math.sin(best.a) / best.d) * 180 / Math.PI / (me.cfg.max * Math.max(.12, 1 / (1 + me.v * me.v / me.cfg.fade))) * 1.6, -1, 1), k = Math.min(.85, help * 1.5);
+    i.s = i.s * (1 - k) + want * k; return true;
+  }
+  /** Bends the player's steering gently along the road or into the turn lane he steers towards. Off the road it does nothing. */
+  function steerHelp(i, d, help, turbo, power = .5) {
+    W.slip = api.weather.slip; me.cfg.grip = me.grip0 * (1 + 1.3 * help) * W.slip; // no sharper than a driver can catch; turn lanes get more below
+    if (help <= 0 || d > 2.5 || me.air > 0 || me.rev || me.v < 6) { me.way = -1; if (!me.rev && !(me.air > 0)) aimAtBoard(i, help); if (me.v > 6 && !me.rev) { const m = Sim.reach(me, power); i.s = clamp(i.s, -m, m); } return; }
+    const q = i.q || 0, own = i.s, m = Sim.reach(me, power), prize = aimAtBoard(i, help); if (prize) { me.way = -1; i.s = clamp(i.s, -m, m); return; }
+    const g = W.guide(me, own); if (!g) { i.s = clamp(i.s, -m, m); return; }
+    if (g.turn) me.cfg.grip = me.grip0 * (1 + 4.4 * help) * W.slip;
+    // The help yields to a sudden swerve and to a clearly turned wheel; into a turn lane it pulls the same way as the driver.
+    const same = g.turn && own * g.steer > 0, yields = same ? 1 - .4 * q : (1 - q) * (g.turn ? 1 : 1 - Sim.meant(own));
+    const k = help * (g.turn ? 1.5 : 1.2) * clamp((me.v - 6) / 9, 0, 1) * yields, far = g.turn && q < .5 ? .35 : 1; i.s = clamp(g.steer + clamp((i.s - g.steer) * (1 - k), -far, far), -1, 1);
+    if (q > .5 && !g.turn) return; // no braking in the middle of a swerve
+    if (!same) i.s = clamp(i.s, Math.min(0, g.steer) - m, Math.max(0, g.steer) + m);
+    const over = me.v - g.safe / Math.sqrt(.5 + help) * (1 - .8 * Math.max(0, me.pitch || 0)); // slows down for the bend in time, turbo or not
+    if (over > 0) { const q = clamp(over / 3, 0, 1); i.g *= 1 - q; i.k = 0; i.b = Math.max(i.b, .95 * q); i.slow = true; }
+  }
+  // ---------- crashes ----------
+  const GLASS = [0xcfe6f2, 0xffffff, 0x9fc4d8], METAL = c => [c.color, 0x23282e, c.color, 0x8a9096], FUN = [0xffc93c, 0xd3222a, 0x24995a, 0x2f6fd6, 0xffffff, 0xff7ac0];
+  /** The car c was hit with strength u (m/s into the thing) at side / along (metres right / ahead of its middle); nx, nz point away from the thing. */
+  function dent(c, u, side, along, nx, nz) {
+    const k = Math.min(1, u / 42), s = Math.sin(c.yaw), q = Math.cos(c.yaw);
+    api.hurt(c, side, along, nx * q - nz * s, nx * s + nz * q, k);
+    const x = c.x + s * along + q * side, z = c.z + q * along - s * side, y = c.y + .7;
+    burst(Math.round(4 + 16 * k), x, y, z, nx * u * .25, nz * u * .25, METAL(c), 3 + 5 * k, 5 + 6 * k, .16 + .2 * k); if (k > .3) burst(Math.round(18 * k), x, y + .4, z, nx * 3, nz * 3, GLASS, 5, 7, .13);
+    return k;
+  }
+  let dentAt = 0;
+  function crashed(u, side, along, nx, nz) {
+    if (u < 4 || sum.t < dentAt) return;
+    dentAt = sum.t + .22; const k = dent(me, u, side, along, nx, nz);
+    damage += Math.min(.5, (u - 3) / 95); api.crash(k); api.shake(k);
+    if (u < 8) return;
+    sum.crashes++; chain = chainAt = 0; me.stun = .35 + .5 * k;
+    const part = Math.abs(along) < 1 || Math.abs(side) > .85 ? (k > .5 ? 'Qapı və yan şüşə əzildi!' : 'Yan tərəf əzildi!') : along > 0 ? (k > .6 ? 'Ön şüşə çatladı!' : k > .35 ? 'Faralar sındı!' : 'Ön hissə əzildi!') : 'Arxa hissə əzildi!';
+    if (damage >= 1) { say('Təmir maşını gəlir', 2600); me.stun = 2.7; towed = 2.6; } else say(part, 1300);
+  }
+  function mend() { damage = 0; towed = 0; me.back = me.away = null; me.stun = 0; api.mend(me); }
+  /** Two cars touching. Both move apart, lose speed and get dents where they met. */
+  function push(a, b) {
+    if (Math.abs(a.x - b.x) + Math.abs(a.z - b.z) > 9 || Math.abs(a.y - b.y) > 2) return;
+    const wa = a.wide * .46, wb = b.wide * .46; let best = null;
+    for (const p of [1.2, -1.2]) for (const q of [1.2, -1.2]) { const dx = a.x + Math.sin(a.yaw) * p - b.x - Math.sin(b.yaw) * q, dz = a.z + Math.cos(a.yaw) * p - b.z - Math.cos(b.yaw) * q, d = Math.hypot(dx, dz) || .01, pen = wa + wb - d; if (pen > 0 && (!best || pen > best.pen)) best = { pen, nx: dx / d, nz: dz / d, p, q }; }
+    if (!best) return;
+    const { nx, nz, pen, p, q } = best; a.x += nx * pen * .4; a.z += nz * pen * .4; b.x -= nx * pen * .6; b.z -= nz * pen * .6;
+    const fa = Math.sin(a.yaw) * nx + Math.cos(a.yaw) * nz, fb = Math.sin(b.yaw) * nx + Math.cos(b.yaw) * nz, close = b.v * fb - a.v * fa; if (close <= .5) return;
+    if (b === friend && !race && Math.abs(me.v) < Math.abs(b.v)) { b.v *= .5; return; } // Claude never rams the player
+    a.v += close * .6 * fa; b.v -= close * .6 * fb;
+    const sameWay = Math.cos(a.yaw - b.yaw) > .5; if (a === me && sameWay) b.flee = sum.t + 3; // pushed from behind: it hurries on and makes room
+    if (close < 5) return;
+    b.stun = Math.max(b.stun || 0, b.idle === undefined && b !== friend && !sameWay ? 1.6 : .1);
+    const at = (c, o, n) => { const s = Math.sin(c.yaw), k = Math.cos(c.yaw), x = s * o - nx * n * .95, z = k * o - nz * n * .95; return [x * k - z * s, x * s + z * k]; }, A2 = at(a, p, 1), B = at(b, q, -1);
+    b.dented = true; if (sum.t > dentAt) dent(b, close * .7, ...B, -nx, -nz);
+    if (a === me) crashed(close * .7, ...A2, nx, nz);
+  }
+
+  // ---------- races ----------
+  const PRIZE = [5000, 3000, 2000, 1200, 800];
+  function startRace(e) {
+    const T = Sim.track(e.loop), P = { x: me.x, z: me.z, i: e.from, run: 0, laps: 99, off: 0, pos: 0 }, n = e.loop.length, path = []; for (let k = 0; k <= e.points; k++) path.push(e.loop[(e.from + k) % n]);
+    race = { e, T, P, path, t: 0, away: 0, place: 5 }; me.route = { pts: Array.from({ length: e.points + 45 }, (_, k) => e.loop[(e.from + k) % n]), loop: false, half: e.half };
+    const all = [friend, ...rivals]; all.forEach((c, k) => { const i = e.from + [5, 3, -3, -5][k], a = e.loop[(i + n) % n], b = e.loop[(i + 1 + n) % n], d = Math.hypot(b[0] - a[0], b[1] - a[1]), lane = [-3, 3, -3, 3][k] * e.half / 7.5; Object.assign(c, { x: a[0] + (b[1] - a[1]) / d * lane, z: a[1] - (b[0] - a[0]) / d * lane, yaw: Math.atan2(b[0] - a[0], b[1] - a[1]), v: me.v * .95, y: undefined, i: (i + n) % n, run: [5, 3, -3, -5][k], laps: 99, pos: 0, idle: false, done: 0, lane, stun: 0, back: null }); W.settle(c, 1 / 60); if (c !== friend) api.mend(c); });
+    const f = e.end, y = W.height(f.x, f.z); finish.visible = true; finish.position.set(f.x, y, -f.z); finish.rotation.y = -f.yaw; finish.scale.x = (e.half + 1.5) / 9;
+    if (e.half < 6) traffic.forEach(c => { if (c.T === tracks[4] || c.T === tracks[5]) c.x = 5000; }); // the narrow forest road is closed for a race
+    sum.races++; say(e.name + '!\n' + (e.metres / 1000).toFixed(1).replace('.', ',') + ' km', 2000); api.fanfare(false);
+  }
+  function endRace(place) {
+    const e = race.e; race = null; me.route = null; rest[e.id] = sum.t + 45; trail = [[friend.x, friend.z]]; rivals.forEach(c => { c.idle = 'leaving'; c.until = sum.t + 7; });
+    if (!place) { finish.visible = false; say('Yarış dayandı', 1300); return; }
+    save.lost = place === 1 ? 0 : (save.lost || 0) + 1; // after a lost race the next one is a little easier
+    if (place === 1) sum.wins++; if (!save.cups[e.id] || place < save.cups[e.id]) save.cups[e.id] = place;
+    points(PRIZE[place - 1], ['Qələbə! 1-ci yer!', 'Əla! 2-ci yer!', 'Bürünc! 3-cü yer!', '4-cü yer', '5-ci yer'][place - 1], true); sum.voice = sum.t + 3.5; api.say($('big').textContent, 3500, true);
+    if (place <= 3) { api.fanfare(true); for (let k = 0; k < 3; k++) burst(50, me.x + Math.sin(me.yaw) * (14 + k * 9), me.y + 5, me.z + Math.cos(me.yaw) * (14 + k * 9), Math.sin(me.yaw) * me.v * .6, Math.cos(me.yaw) * me.v * .6, FUN, 7, 16, .34, .3); }
+  }
+  function racing(dt) {
+    const { e, T, P } = race; race.t += dt; P.x = me.x; P.z = me.z; T.progress(P);
+    const mine = P.pos * T.spacing, all = [friend, ...rivals], late = clamp((P.run / e.points - .7) / .3, 0, 1);
+    all.forEach((c, k) => {
+      const gap = c.pos * T.spacing - mine, want = ([16, 5, -9, -20][k] + 13 * Math.sin(race.t * .3 + k * 1.9)) * (1 - late) + ([1, -8, -15, -25][k] - 6 * Math.min(4, save.lost || 0) + 4 * Math.sin(race.t * .5 + k)) * late, best = Math.min(T.safe(c, 25, 5, 130), 62) * 1.06;
+      let v = clamp(me.v + (want - gap) * .5, best * .5, best); if (race.t < 3) v = Math.max(v, 14);
+      let lane = c.lane; for (const o of traffic) { const dx = o.x - c.x, dz = o.z - c.z, f = dx * Math.sin(c.yaw) + dz * Math.cos(c.yaw), r = dx * Math.cos(c.yaw) - dz * Math.sin(c.yaw); if (f > -4 && f < 45 && Math.abs(r) < 6) lane = c.off + r > 0 ? -e.half * .5 : e.half * .5; }
+      const i = { s: T.follow(c, lane), g: c.v < v ? 1 : 0, b: c.v > v + 1 ? .7 : 0 }; W.recover(c, i, dt); Sim.step(c, i, dt, 0, false); W.settle(c, dt); T.progress(c);
+      if (c.run >= e.points && !c.done) c.done = race.t;
+      for (let q = 0; q < k; q++) { const o = all[q], dx = c.x - o.x, dz = c.z - o.z, d = Math.hypot(dx, dz); if (d < 2.6 && d > .01) { c.x += dx / d * (2.6 - d) * .5; c.z += dz / d * (2.6 - d) * .5; o.x -= dx / d * (2.6 - d) * .5; o.z -= dz / d * (2.6 - d) * .5; } }
+    });
+    const place = 1 + all.filter(c => c.done || c.pos > P.pos).length; if (race.t > 4 && place !== race.place && sum.t > sum.voice) { if (place < race.place) say(place === 1 ? 'Birincisən!' : 'Ötdün!', 800); } race.place = place;
+    race.away = Math.abs(P.off) > 40 ? race.away + dt : 0;
+    if (P.run >= e.points) endRace(1 + all.filter(c => c.done).length); else if (race.away > 5 || race.t > 300) endRace(0);
+  }
+
+  // ---------- animals: they graze, walk about and run away from cars; no car can hurt them ----------
+  let herd = [], herdAt = 0;
+  function animals(G) {
+    if (!api.zoo) return; api.zoo.then(z => { if (!z) return; const skin = api.look.surface.plain({ roughness: .95 }); // two forest families, foxes and dogs
+      for (const [k, h, n] of [['deer', 1.45, 3], ['stag', 2.05, 1], ['fox', .62, 2], ['husky', .72, 2]]) for (let i = 0; i < n; i++) { const a = Models.animal(z[k], h * (.92 + .16 * Math.random()), skin); a.kind = k; a.x = 9000; a.z = 9000; a.yaw = Math.random() * 6; a.v = 0; a.wait = 0; a.mode = 'eat'; a.group.visible = false; G.add(a.group); herd.push(a); } });
+  }
+  const meadow = (a, x, z) => { const d = W.nearRoad(x, z).d, town = x > -665 && x < -35 && z > -405 && z < 105 || W.inTown(x, z, 10); return d > 7 && z > -540 && Math.abs(x) < 2850 && z < 2850 && !town && W.height(x, z) < 70 && !W.contact(x, z, 1.4, W.height(x, z)) && !W.tube(x, z); };
+  function settleAnimal(a) { // finds a place not far from the player, near others of its kind
+    const mate = herd.find(o => o !== a && o.kind === a.kind && o.x < 5000 && Math.hypot(o.x - me.x, o.z - me.z) < 260);
+    for (let t = 0; t < 12; t++) { const q = Math.random() * 6.283, r = 110 + Math.random() * 140, x = mate ? mate.x + (Math.random() - .5) * 16 : me.x + Math.sin(q) * r, z = mate ? mate.z + (Math.random() - .5) * 16 : me.z + Math.cos(q) * r; if (Math.hypot(x - me.x, z - me.z) < 70 || !meadow(a, x, z) || (!mate && W.nearRoad(x, z).d > 60 && Math.random() < .8)) continue; a.x = x; a.z = z; a.yaw = Math.random() * 6.283; a.mode = 'eat'; a.wait = Math.random() * 6; return; }
+  }
+  function live(dt) {
+    herdAt += dt;
+    for (const a of herd) {
+      const dx = a.x - me.x, dz = a.z - me.z, far = Math.hypot(dx, dz); if (far > 300) { if (Math.random() < dt * 2) settleAnimal(a); a.group.visible = false; continue; }
+      a.wait -= dt; const ahead = dx * Math.sin(me.yaw) + dz * Math.cos(me.yaw), scare = 16 + Math.abs(me.v) * .75;
+      if (far < scare && ahead > -12 && Math.abs(me.v) > 2) { if (a.mode !== 'run') a.turn = Math.atan2(dx, dz) + (Math.random() - .5) * .5; a.mode = 'run'; a.wait = 2.2 + Math.random(); }
+      else if (a.wait < 0) { a.mode = a.mode === 'run' ? 'walk' : ['eat', 'eat', 'idle', 'walk'][Math.floor(Math.random() * 4)]; a.wait = 3 + Math.random() * 6; a.turn = a.yaw + (Math.random() - .5) * 2; }
+      const want = a.mode === 'run' ? 11.5 : a.mode === 'walk' ? 1.15 : 0; a.v += clamp(want - a.v, -9 * dt, 13 * dt);
+      if (a.v > .1) {
+        for (const q of [0, .7, -.7, 1.5, -1.5]) { const y = a.turn + q, n = a.mode === 'run' ? 7 : 2.5; if (!W.contact(a.x + Math.sin(y) * n, a.z + Math.cos(y) * n, .8, W.height(a.x, a.z)) && (a.mode === 'run' || W.nearRoad(a.x + Math.sin(y) * n, a.z + Math.cos(y) * n).d > 5)) { a.turn = y; break; } }
+        let t = a.turn - a.yaw; t = Math.atan2(Math.sin(t), Math.cos(t)); a.yaw += clamp(t, -4 * dt, 4 * dt); a.x += Math.sin(a.yaw) * a.v * dt; a.z += Math.cos(a.yaw) * a.v * dt;
+        const h = Math.hypot(a.x - me.x, a.z - me.z); if (h < 3.4) { a.x += (a.x - me.x) / (h || 1) * (3.4 - h); a.z += (a.z - me.z) / (h || 1) * (3.4 - h); } // always jumps clear of the car
+        const c = W.contact(a.x, a.z, .6, W.height(a.x, a.z)); if (c) { a.x += c.nx * c.pen; a.z += c.nz * c.pen; }
+      }
+      const small = a.kind === 'fox' || a.kind === 'husky'; a.play(a.v > 4 ? 'run' : a.v > .3 ? 'walk' : a.mode === 'eat' ? 'eat' : 'idle', .25, a.v > 4 ? a.v / (small ? 9 : 11) : a.v > .3 ? (small ? 1.5 : 1) : 1);
+      a.group.visible = far < 260; if (a.group.visible) { if (far < 90 || (Math.floor(herdAt * 60) + herd.indexOf(a)) % 3 === 0) a.step(far < 90 ? dt : dt * 3); a.group.position.set(a.x, W.height(a.x, a.z), -a.z); a.group.rotation.y = Math.PI - a.yaw; }
+    }
+  }
+
+  // ---------- one step ----------
+  function tick(dt, i, turbo, limit, help, power) {
+    sum.t += dt; clock += dt; chainAt = Math.max(0, chainAt - dt); gainAt = Math.max(0, gainAt - dt);
+    const near = W.nearRoad(me.x, me.z), off = near.d > 3 && me.y > -.5, rough = me.cfg.id === 'monster' || me.cfg.id === 'offroad' || me.cfg.id === 'suv';
+    if (towed > 0) { towed -= dt; if (towed <= 0) { rescue(); mend(); say('Təmir olundu!', 1300); api.chime(); } }
+    if (sunk > 0) { i.g = i.s = 0; turbo = false; } else if (W.recover(me, i, dt)) turbo = false; else if (!me.away) steerHelp(i, near.d, help, turbo, power);
+    if (i.slow) { turbo = false; sum.slowed = (sum.slowed || 0) + dt; }
+    const cap = off ? (rough ? 170 : 125) : 0, flying = me.air > .08, top = Math.min(limit || 999, cap || 999);
+    if (flying) { const v = me.v; Sim.step(me, { s: i.s * .25, g: i.g * .3, b: 0, r: me.rev, h: false }, dt, limit, false, false); me.v = v; }
+    else { i.g *= 1 - .25 * Math.min(1, damage); Sim.live(me, i, dt, me.pitch); Sim.step(me, i, dt, top === 999 ? 0 : top, false, turbo); }
+    const e = W.settle(me, dt); sum.dist += Math.abs(me.v) * dt; sum.top = Math.max(sum.top, Math.abs(me.v) * 3.6);
+    if (e.hit) crashed(e.hit, e.side, e.along, e.nx, e.nz);
+    if (e.land > .45 && !(me.stun > 0)) { const m = e.land; sum.jumps++; sum.best = Math.max(sum.best, m); const rec = m > save.jump + .05; if (rec) save.jump = m; api.thud(.6); points(m * 500, (rec && sum.jumps > 1 ? 'Rekord! ' : 'Tullanış ') + m.toFixed(1).replace('.', ',') + ' san'); }
+    knock(me, true); fallAll(dt); live(dt);
+    // deep water: a splash, then back to the last dry place
+    if (sunk > 0) { sunk -= dt; me.v *= 1 - 3 * dt; if (sunk <= 0) { const d = dry[0] || [W.home.x, W.home.z, 0, 0]; let yaw = d[2]; if (d[1] < W.SEA + 60 && Math.cos(yaw) < .2) yaw = Math.sin(yaw) > 0 ? .9 : -.9; Object.assign(me, { x: d[0], z: d[1], y: d[3], yaw, v: 0, vy: 0, air: 0, stun: 0, back: null, away: null, jam: 0 }); dry = [d]; if (race && Math.abs(race.P.off) > 14) rescue(); api.turned(); } }
+    else if (e.deep || e.wet && me.z < W.SEA - 14) { sunk = 1.5; sum.wet = (sum.wet || 0) + 1; chain = chainAt = 0; api.thud(1); burst(60, me.x, me.y + .6, me.z, me.v * .3 * Math.sin(me.yaw), me.v * .3 * Math.cos(me.yaw), [0xffffff, 0xbfe6f7, 0x6cc4e8], 8, 6, .13); say('Suya düşdün!\nGeri qayıdırıq', 1700); }
+    else if (e.wet && Math.random() < dt * 30) burst(2, me.x, -.6, me.z, 0, 0, [0xffffff, 0xbfe6f7], 4, 5, .2);
+    if (!sunk && !e.wet && me.air === 0 && me.y > -.35 && !(me.stun > 0) && !W.contact(me.x, me.z, 2.2, me.y)) { const l = dry[dry.length - 1]; if (!l || Math.hypot(l[0] - me.x, l[1] - me.z) > 5) { dry.push([me.x, me.z, me.yaw, me.y]); if (dry.length > 5) dry.shift(); } }
+    if (sunk < 0) sunk = 0;
+    // money boards
+    W.boards.forEach((p, k) => {
+      const dx = me.x - p.x, dz = me.z - p.z; if (Math.abs(dx) > 6 || Math.abs(dz) > 6 || save.found.includes(k)) return;
+      const s = Math.sin(p.yaw), c = Math.cos(p.yaw), h = me.y - W.height(p.x, p.z) - p.y; if (Math.abs(dx * c - dz * s) > 3.3 || Math.abs(dx * s + dz * c) > 2.6 || h > 3 || h < -1.6) return;
+      save.found.push(k); boardMeshes[k].visible = false; sum.boards++; me.v *= .96;
+      burst(46, p.x, me.y + 1.6, p.z, Math.sin(me.yaw) * me.v * .7, Math.cos(me.yaw) * me.v * .7, p.v === 1000 ? [0xffc93c, 0xffffff, 0x10263b] : p.v === 3000 ? [0xd3222a, 0xffffff] : [0x24995a, 0xffffff], 7, 8, .5); api.crash(.35); api.chime();
+      points(p.v, `Lövhə ${save.found.length}/${W.boards.length}`, true); if (save.found.length === W.boards.length) { points(50000, 'Bütün lövhələri sındırdın!', true); api.fanfare(true); }
+    });
+    // speed gates
+    for (const g of W.cams) { const dx = me.x - g.x, dz = me.z - g.z, along = dx * Math.sin(g.yaw) + dz * Math.cos(g.yaw), side = dx * Math.cos(g.yaw) - dz * Math.sin(g.yaw); if (Math.abs(side) < g.half + 1 && Math.abs(along) < 6) { if (camHit[g.id]) continue; camHit[g.id] = 1; const v = Math.round(Math.abs(me.v) * 3.6), n = g.goal.filter(q => v >= q).length; if (v > 20) { if (v > (save.cams[g.id] || 0)) save.cams[g.id] = v; if (n) points(n * 500, `${v} km/saat  ` + '★'.repeat(n)); else if (sum.t > sum.voice) say(`${v} km/saat`, 1200); } } else if (Math.abs(along) > 30) camHit[g.id] = 0; }
+    // races start by driving through their arch
+    if (!race) for (const q of W.events) { const g = q.start, dx = me.x - g.x, dz = me.z - g.z, s = Math.sin(g.yaw), c = Math.cos(g.yaw), a = dx * s + dz * c; if (Math.abs(dx * c - dz * s) < q.half + 1 && a > 0 && a < 3 && Math.sin(me.yaw) * s + Math.cos(me.yaw) * c > .5 && me.v > 4 && !(rest[q.id] > sum.t)) { startRace(q); break; } }
+    if (race) racing(dt);
+    else { follow(dt); rivals.forEach(c => { if (c.idle === 'leaving') { if (sum.t > c.until) { c.idle = true; c.x = c.z = 4000; finish.visible = false; } else { c.v *= 1 - .5 * dt; c.x += Math.sin(c.yaw) * c.v * dt; c.z += Math.cos(c.yaw) * c.v * dt; W.settle(c, dt); } } }); }
+    // repair places
+    if (damage > .02 && !towed) for (const r of W.repairs) if (Math.hypot(r.x - me.x, r.z - me.z) < 5.5) { mend(); api.chime(); burst(24, me.x, me.y + 1, me.z, me.v * Math.sin(me.yaw), me.v * Math.cos(me.yaw), [0x3fe08a, 0xffffff], 5, 6, .2, .5); say('Təmir olundu!', 1300); }
+    if (damage > .7 && Math.random() < dt * 4 * damage) puffs.push({ x: me.x + Math.sin(me.yaw) * 1.5, y: me.y + .9, z: me.z + Math.cos(me.yaw) * 1.5, t: 0 }); if (puffs.length > 40) puffs.shift();
+    // place names, and the next car to buy
+    const r = W.region(me.x, me.z); regionAt = r === region ? 0 : regionAt + dt; if (r !== region && (regionAt > .8 || !region)) { region = r; if (sum.t > 2 && sum.t > sum.voice && !race && !gainAt) api.say(r, 1400, true); }
+    const next = nextCar(); if (next && save.money >= PRICE[next.id] && save.told !== next.id && !race && sum.t > sum.voice && gainAt < .5 && sum.t > 4) { save.told = next.id; keep(); say(`Pulun ${next.name} maşınına çatır!`, 2600); api.fanfare(false); }
+    // traffic; far cars are updated half as often
+    traffic.forEach((c, k) => {
+      if (race && k > 3) { if (c.x > 4000) return; if (Math.hypot(c.x - me.x, c.z - me.z) > 160) { c.x = 5000; return; } } else
+      if (c.x > 4000 || Math.abs(c.x - me.x) + Math.abs(c.z - me.z) > 560) { if (Math.random() < .04) bring(c, 190, 460); if (c.x > 4000) return; }
+      const far = Math.abs(c.x - me.x) + Math.abs(c.z - me.z) > 300; if (far && (k + Math.round(sum.t * 60)) % 2) return; const d = far ? dt * 2 : dt;
+      let v = Math.min(c.pace, c.T.safe(c, 7)); const s = Math.sin(c.yaw), q = Math.cos(c.yaw);
+      for (const o of [me, friend, ...rivals, ...traffic]) { if (o === c || o.idle === true) continue; const dx = o.x - c.x, dz = o.z - c.z, f = dx * s + dz * q; if (f > 0 && f < 9 + c.v * 1.1 && Math.abs(dx * q - dz * s) < 2.4) v = Math.min(v, Math.max(0, (f - 7) * .8)); }
+      if (v < .5) c.wait = (c.wait || 0) + d; else c.wait = 0; if (c.wait > 5) v = 5; // never blocks a street for long
+      const flees = c.flee > sum.t; if (flees) v = Math.max(v, Math.min(26, c.T.safe(c, 12)));
+      if (c.stun > 0) { c.stun -= d; v = 0; }
+      // somebody comes towards it in its own lane: sounds the horn, brakes and moves to the edge
+      const rx = me.x - c.x, rz = me.z - c.z, front = rx * s + rz * q, beside = rx * q - rz * s, meets = front > 0 && front < 60 && Math.abs(beside) < 2.8 && me.v > 8 && Math.cos(me.yaw - c.yaw) < -.5 && Math.abs(me.y - c.y) < 2;
+      if (meets) { v = Math.min(v, 5); if (!(c.honk > sum.t)) { c.honk = sum.t + 4; api.honk(clamp(1 - front / 90, .2, 1)); } } c.dodge = (c.dodge || 0) + ((flees ? 2.1 : meets ? .7 : 0) - (c.dodge || 0)) * Math.min(1, d * 3);
+      Sim.step(c, { s: c.T.follow(c, c.lane + c.dodge), g: c.v < v ? .8 : 0, b: c.v > v + .8 ? .7 : 0 }, d, 0, false); W.settle(c, d); c.T.progress(c);
+      // close pass
+      const dx = c.x - me.x, dz = c.z - me.z, a = dx * Math.sin(me.yaw) + dz * Math.cos(me.yaw), b = Math.abs(dx * Math.cos(me.yaw) - dz * Math.sin(me.yaw)); if (Math.abs(a) < 2 && b > 2.1 && b < 3.7 && Math.abs(me.v - c.v * Math.cos(c.yaw - me.yaw)) > 14 && !(passed.get(c) > sum.t)) { passed.set(c, sum.t + 6); sum.near++; points(150, 'Yaxından keçdin!'); }
+      // overtaking is the player's own work, and it pays
+      if (Math.abs(b) < 9 && Math.abs(a) < 30 && Math.cos(c.yaw - me.yaw) > .7) { if (c.ahead && a < -4 && !(passed.get(c) > sum.t)) { passed.set(c, sum.t + 8); sum.over = (sum.over || 0) + 1; points(200, 'Ötdün!'); } c.ahead = a > 4 || (c.ahead && a > -4); } else c.ahead = false;
+    });
+    for (const c of [friend, ...rivals, ...traffic]) if (c.idle !== true) push(me, c);
+    { // what the wheels throw up, and the tracks they leave
+      const id = season.id, wet = api.weather.wet, v = Math.abs(me.v), town = region === 'Şəhər', snow = id === 'winter', loose = near.d > .5 && !town;
+      sprayAt += dt * (flying || v < 7 ? 0 : loose ? v * .75 : snow ? v * .35 : wet > .3 ? v * .55 : 0);
+      while (sprayAt > 1) { sprayAt--; const q = Math.random() < .5 ? -.8 : .8, s = Math.sin(me.yaw), c = Math.cos(me.yaw); dusty.push({ x: me.x - s * 1.7 + c * q, y: me.y + .25, z: me.z - c * 1.7 - s * q, t: 0, long: snow || wet > .3 ? .7 : 1.1, c: snow ? 0xf4f9ff : wet > .3 ? 0xb9c6d0 : id === 'autumn' ? 0xa98a55 : me.z < -548 ? 0xe6d3a0 : 0xb7a67c, a: snow ? .6 : wet > .3 ? .3 : .42 }); }
+      if (dusty.length > 60) dusty.splice(0, dusty.length - 60);
+      const press = !flying && v > 2 && !town && (loose ? (snow ? .5 : wet > .3 || id === 'autumn' ? .34 : .16) : snow ? .22 : 0); if (!press) marks2.lift(); else { trackAt += v * dt; if (trackAt > .9) { trackAt = 0; marks2.tint.setHex(snow ? 0x7d94ad : 0x2a2318); marks2.add(me.x - Math.sin(me.yaw) * 1.3, me.z - Math.cos(me.yaw) * 1.3, me.yaw, (x, z) => W.ground(x, z, me.y + .3), .78, press); } }
+    }
+  }
+  /** Claude follows the player's own path, so he gets round everything the player got round. */
+  function follow(dt) {
+    const l = trail[trail.length - 1]; if (!l || Math.hypot(l[0] - me.x, l[1] - me.z) > 3) trail.push([me.x, me.z]);
+    while (trail.length > 60) trail.shift();
+    const gap = Math.hypot(friend.x - me.x, friend.z - me.z); while (trail.length > 5 && Math.hypot(trail[0][0] - friend.x, trail[0][1] - friend.z) < 7) trail.shift();
+    if (gap > 170) { const p = trail[0]; Object.assign(friend, { x: p[0], z: p[1], y: undefined, yaw: me.yaw, v: Math.max(0, me.v) }); }
+    const p = gap > 19 ? trail[0] : [friend.x + Math.sin(friend.yaw) * 9, friend.z + Math.cos(friend.yaw) * 9]; let a = Math.atan2(p[0] - friend.x, p[1] - friend.z) - friend.yaw; a = Math.atan2(Math.sin(a), Math.cos(a));
+    const want = gap < 19 ? 0 : Math.max(0, Math.abs(me.v) + (gap - 24) * .5) * (Math.abs(a) > .9 ? .4 : 1), i = { s: clamp(a * 2.4, -1, 1), g: friend.v < want ? 1 : 0, b: friend.v > want + 1 ? 1 : 0, r: false };
+    if (want > 1 || friend.back) W.recover(friend, i, dt); Sim.step(friend, i, dt, 0, false); W.settle(friend, dt); knock(friend, false);
+  }
+
+  let mapAt = 0;
+  function frame(dt, now, sun, hemi, ms) {
+    daylight(sun, hemi, api.scene); if (ms > 0 && ms < 500 && sum) sum.frames.push(ms);
+    sky.position.copy(api.camera.position); detail(false);
+    if (todo.length) todo.shift()(); // one piece of the world a picture, so that nothing stops
+    beams.forEach(m => { m.material.opacity = .22 + .12 * Math.sin(now / 260); });
+    pieces = pieces.filter(p => (p.t += dt) < (p.slow < 1 ? 4.5 : 2.6)); bits.count = pieces.length;
+    pieces.forEach((p, i) => { p.vy -= 17 * p.slow * dt; const d = p.slow < 1 ? 1 - 1.2 * dt : 1; p.vx *= d; p.vz *= d; if (p.slow < 1) p.vy = Math.max(-2.6, p.vy); p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt; const g = W.ground(p.x, p.z, p.y) + .06; if (p.y < g) { p.y = g; p.vy = Math.abs(p.vy) * .3; p.vx *= .6; p.vz *= .6; p.w *= .5; } p.a += p.w * dt; E3.set(p.a, p.a * .7, p.a * .4); M4.compose(V.set(p.x, p.y, -p.z), Q.setFromEuler(E3), Sc.set(p.s, p.s, p.s)); bits.setMatrixAt(i, M4); bits.setColorAt(i, A.setHex(p.c)); }); bits.instanceMatrix.needsUpdate = true; bits.instanceColor.needsUpdate = true;
+    // smoke of a broken car; dust, snow, water or leaves behind the wheels
+    puffs = puffs.filter(d => (d.t += dt) < 2.4); dusty = dusty.filter(d => (d.t += dt) < (d.long || 1)); puffy.begin(.5 + .75 * (1 - night));
+    for (const d of puffs) puffy.add(d.x + d.t * .8, d.y + d.t * 2.1, d.z, .6 + d.t * 1.3, 0x9aa1a8, (.3 - .14 * night) * Math.min(1, d.t * 5) * (1 - d.t / 2.4), d.x * 3.7 % 1);
+    for (const d of dusty) { const u = d.t / (d.long || 1); puffy.add(d.x, d.y + d.t * 1.3, d.z, .7 + d.t * 2.6, d.c, d.a * (1 - .55 * night) * Math.min(1, u * 8) * (1 - u), d.x * 5.3 % 1); } puffy.end();
+    if (now - mapAt > 90) { mapAt = now; miniMap(); boardMeshes.forEach((m, k) => { m.visible = !save.found.includes(k) && Math.abs(W.boards[k].x - me.x) + Math.abs(W.boards[k].z - me.z) < 480; }); hud(); }
+  }
+  function hud() {
+    const n = nextCar(); $('place').firstChild.textContent = race ? race.place : dollars(save.money); $('place').lastChild.textContent = race ? '/5' : ''; $('place').classList.toggle('cash', !race);
+    $('lap').textContent = race ? Math.max(0, Math.round((race.e.points - race.P.pos) * race.T.spacing / 10) * 10) + ' m' : '';
+    $('fix').hidden = damage < .05; $('fix').firstChild.style.width = Math.round(100 - Math.min(1, damage) * 100) + '%';
+  }
+  /** Puts the car on the nearest road, or back into the race. */
+  function rescue() { if (race) { const P = race.P, p = race.T.at(P.i), q = race.T.at(P.i + 1); Object.assign(me, { x: p[0], z: p[1], yaw: Math.atan2(q[0] - p[0], q[1] - p[1]), v: 0, y: undefined }); return; } let best = 1e9, at, r; for (const q of W.roads) q.pts.forEach((p, i) => { const d = Math.hypot(p[0] - me.x, p[1] - me.z); if (d < best) { best = d; at = i; r = q; } }); const a = r.pts[at], b = r.pts[(at + 1) % r.pts.length] || a; Object.assign(me, { x: a[0], z: a[1], yaw: Math.atan2(b[0] - a[0], b[1] - a[1]), v: 0, y: r.ys ? r.ys[at] : W.height(a[0], a[1]), vy: 0, air: 0 }); }
+  return { setSeason, get cover() { return cave; }, get clock() { return clock; }, enter, leave, tick, frame, report, rescue, mend, bigMap, buy, PRICE, dollars, save, keep, ground: W.height, get night() { return Math.max(night, cave * .6); }, get time() { return sum ? sum.t : 0; } };
+};
