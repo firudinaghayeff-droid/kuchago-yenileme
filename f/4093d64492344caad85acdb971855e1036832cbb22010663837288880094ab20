@@ -1,0 +1,127 @@
+'use strict';
+// The boards beside the roads as things to see: paints the pictures of the campaigns (campaigns.json) and builds the boards.
+// What is shown where is decided in billboards.js; how to add a campaign: Docs/ADVERTISING.md.
+window.Ads = (() => {
+  const B = Billboards, W = 512, H = 256, COLS = 2, MOST = 24, SOURCE = 'https://raw.githubusercontent.com/firudinaghayeff-droid/kuchago-yenileme/main/ads/', KEY = 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtWioa1LCspIXNlZdcaqUBlyW4unK3VKlyzZUCBA4cAFduSWh0F9h8L7r9YPSn7a2Az29e6KlIPQw/1DXf2VhMKXs2lJnvP+9Oz+yingJk1ujMXINI+tb39E0YOtlwq2eQy6uFuASx6WIUYKxgNwKY3ABbMnL4SUbsQmzHNTSJZDg0XiDKHWBzBKT0sJUUIXfwul6sFu+bwE3Zw+QsiDqxDuxsRb0N/oKEzWC+cv2OU4F8tT+8cGxswsC8ra6af1t4X8KF5gLbFUaiWIyQwED1WCr0xaYtttJJAq4f8PbgWVnbd1/kxkAg5mIHvL0sLeiQG88ifoVSozB3zpLicd7MwIDAQAB';
+  let manager = new B.BillboardManager(), assets = [], ROWS = 1, stored = {}; const scene = {}, meshes = {};
+  const disc = (g, x, y, r, c) => { g.fillStyle = c; g.beginPath(); g.arc(x, y, r, 0, 7); g.fill(); }, ring = (g, x, y, r, w, c) => { g.strokeStyle = c; g.lineWidth = w; g.beginPath(); g.arc(x, y, r, 0, 7); g.stroke(); }, poly = (g, p, c) => { g.fillStyle = c; g.beginPath(); p.forEach((q, i) => g[i ? 'lineTo' : 'moveTo'](...q)); g.closePath(); g.fill(); };
+  const PICTURE = { // each in a square of 180, its middle at 0, 0
+    cone(g, a) { poly(g, [[-34, 0], [34, 0], [0, 84]], '#e0a458'); g.strokeStyle = '#b87a34'; g.lineWidth = 4; for (const k of [-20, 0, 20]) { g.beginPath(); g.moveTo(k - 14, 2); g.lineTo(k * .3 + 12, 52); g.moveTo(k + 14, 2); g.lineTo(k * .3 - 12, 52); g.stroke(); } disc(g, -20, -12, 32, '#fff4dc'); disc(g, 22, -12, 32, '#8a4b2c'); disc(g, 0, -46, 34, '#ffffff'); disc(g, 4, -82, 10, a.spot); },
+    tyre(g, a) { disc(g, 0, 0, 78, a.spot); for (let i = 0; i < 18; i++) { const t = i / 18 * 6.283; g.save(); g.rotate(t); g.fillStyle = a.back; g.fillRect(68, -4, 12, 7); g.restore(); } disc(g, 0, 0, 44, '#e9eef2'); for (let i = 0; i < 5; i++) { g.save(); g.rotate(i / 5 * 6.283); g.fillStyle = '#8b97a3'; g.fillRect(8, -8, 32, 16); g.restore(); } disc(g, 0, 0, 13, a.spot); },
+    arrow(g, a) { ring(g, 0, 0, 66, 12, a.spot); poly(g, [[-15, -42], [15, -42], [15, 4], [38, 4], [0, 46], [-38, 4], [-15, 4]], a.ink); },
+    wave(g, a) { disc(g, 34, -40, 28, a.spot); for (const [y, c] of [[0, '#bfe9fb'], [28, '#7fd0ef'], [56, '#ffffff']]) { g.fillStyle = c; g.beginPath(); g.moveTo(-84, y + 26); for (let x = -84; x <= 84; x += 6) g.lineTo(x, y + Math.sin((x + y) / 13) * 11); g.lineTo(84, y + 26); g.fill(); } },
+    apple(g, a) { disc(g, -24, 12, 48, a.spot); disc(g, 24, 12, 48, a.spot); g.fillStyle = '#6b4a2f'; g.fillRect(-5, -64, 10, 34); g.fillStyle = '#b8e07a'; g.beginPath(); g.ellipse(30, -52, 28, 13, -.5, 0, 7); g.fill(); g.fillStyle = '#ffffff70'; g.beginPath(); g.ellipse(-42, -4, 10, 20, .4, 0, 7); g.fill(); },
+    star(g, a) { const p = []; for (let i = 0; i < 10; i++) { const t = i / 10 * 6.283, r = i % 2 ? 32 : 76; p.push([Math.sin(t) * r, -Math.cos(t) * r]); } poly(g, p, a.ink); disc(g, -15, -6, 7, a.back); disc(g, 15, -6, 7, a.back); g.strokeStyle = a.back; g.lineWidth = 6; g.beginPath(); g.arc(0, 6, 18, .3, 2.84); g.stroke(); },
+    robot(g, a) { g.fillStyle = '#dfe7ee'; g.fillRect(-48, -46, 96, 66); g.fillRect(-36, 28, 72, 50); g.fillStyle = a.spot; g.fillRect(-62, -26, 12, 26); g.fillRect(50, -26, 12, 26); g.fillRect(-4, -72, 8, 26); disc(g, 0, -76, 10, '#ffc93c'); disc(g, -22, -18, 13, a.spot); disc(g, 22, -18, 13, a.spot); disc(g, -19, -21, 4, '#fff'); disc(g, 25, -21, 4, '#fff'); g.fillRect(-24, 4, 48, 7); disc(g, 0, 52, 11, '#d3222a'); },
+    bike(g, a) { ring(g, -44, 26, 34, 8, a.ink); ring(g, 44, 26, 34, 8, a.ink); g.strokeStyle = a.spot; g.lineWidth = 9; g.lineJoin = g.lineCap = 'round'; g.beginPath(); g.moveTo(-44, 26); g.lineTo(-18, -26); g.lineTo(32, -26); g.lineTo(2, 26); g.lineTo(-44, 26); g.moveTo(2, 26); g.lineTo(-22, -38); g.moveTo(44, 26); g.lineTo(28, -46); g.lineTo(50, -52); g.moveTo(-36, -40); g.lineTo(-10, -40); g.stroke(); },
+  };
+  Object.assign(PICTURE, {
+    belt(g, a) { disc(g, 0, -34, 30, '#f0c8a0'); g.fillStyle = a.spot; g.beginPath(); g.moveTo(-58, 84); g.quadraticCurveTo(-56, 6, 0, 4); g.quadraticCurveTo(56, 6, 58, 84); g.fill(); g.strokeStyle = a.ink; g.lineWidth = 17; g.beginPath(); g.moveTo(-36, 14); g.lineTo(34, 82); g.stroke(); g.fillStyle = '#d3222a'; g.fillRect(14, 58, 26, 22); },
+    zebra(g, a) { g.fillStyle = '#4a5058'; g.fillRect(-82, 10, 164, 66); g.fillStyle = '#fff'; for (let i = 0; i < 5; i++) g.fillRect(-72 + i * 32, 14, 18, 58); disc(g, -6, -66, 15, a.spot); g.strokeStyle = a.spot; g.lineWidth = 15; g.lineCap = g.lineJoin = 'round'; g.beginPath(); g.moveTo(-6, -48); g.lineTo(-6, -8); g.lineTo(-28, 34); g.moveTo(-6, -8); g.lineTo(20, 32); g.moveTo(-34, -20); g.lineTo(-6, -40); g.lineTo(24, -18); g.stroke(); },
+    book(g, a) { for (const q of [-1, 1]) { poly(g, [[0, -46], [q * 78, -62], [q * 78, 46], [0, 62]], '#ffffff'); g.strokeStyle = a.spot; g.lineWidth = 5; for (let i = 0; i < 4; i++) { g.beginPath(); g.moveTo(q * 14, -24 + i * 20); g.lineTo(q * 64, -34 + i * 20); g.stroke(); } } g.strokeStyle = a.spot; g.lineWidth = 6; g.beginPath(); g.moveTo(0, -46); g.lineTo(0, 62); g.stroke(); },
+    peak(g, a) { disc(g, 44, -44, 22, '#ffc93c'); poly(g, [[-84, 62], [-22, -58], [42, 62]], a.spot); poly(g, [[4, 62], [44, -10], [84, 62]], '#7d9a6a'); poly(g, [[-41, -20], [-22, -58], [-2, -20], [-14, -30], [-24, -14]], '#ffffff'); },
+    ball(g, a) { disc(g, 0, 0, 72, '#ffffff'); ring(g, 0, 0, 72, 6, a.spot); const p = r => Array.from({ length: 5 }, (_, i) => [Math.sin(i / 5 * 6.283) * r, -Math.cos(i / 5 * 6.283) * r]); poly(g, p(27), a.spot); for (const q of p(1)) { g.strokeStyle = a.spot; g.lineWidth = 6; g.beginPath(); g.moveTo(q[0] * 27, q[1] * 27); g.lineTo(q[0] * 52, q[1] * 52); g.stroke(); disc(g, q[0] * 60, q[1] * 60, 11, a.spot); } },
+    wheel(g, a) { ring(g, 0, 0, 62, 20, a.ink); disc(g, 0, 0, 19, a.spot); g.strokeStyle = a.ink; g.lineWidth = 15; for (const t of [1.57, 3.6, 5.8]) { g.beginPath(); g.moveTo(0, 0); g.lineTo(Math.cos(t) * 56, Math.sin(t) * 56); g.stroke(); } },
+    bee(g, a) { g.fillStyle = '#ffffffc0'; for (const q of [-1, 1]) { g.beginPath(); g.ellipse(q * 26, -38, 20, 34, q * .5, 0, 7); g.fill(); } g.fillStyle = '#ffc93c'; g.beginPath(); g.ellipse(0, 14, 62, 40, 0, 0, 7); g.fill(); g.fillStyle = a.spot; for (const k of [-22, 6, 34]) g.fillRect(k - 6, -22, 13, 72); disc(g, -46, 6, 5, a.spot); },
+  });
+  let texture = null, mat = null;
+  function sheet() {
+    ROWS = Math.max(1, Math.ceil(assets.length / COLS)); const c = document.createElement('canvas'); c.width = W * COLS; c.height = H * ROWS; const g = c.getContext('2d'), t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+    const paint = () => { assets.forEach((q, i) => { g.save(); g.translate(i % COLS * W, Math.floor(i / COLS) * H); one(g, q); g.restore(); }); t.needsUpdate = true; };
+    paint(); if (document.fonts) document.fonts.ready.then(paint); return t;
+  }
+  const fit = (g, s, size, most, style) => { do g.font = `${style} ${size--}px Montserrat, sans-serif`; while (g.measureText(s).width > most); };
+  /** One picture, W x H at 0, 0, with the mark of what it is. */
+  function one(g, { asset: a, campaign }) {
+      g.beginPath(); g.rect(0, 0, W, H); g.clip();
+      if (stored[a.image]) g.drawImage(stored[a.image], 0, 0, W, H); else {
+        g.fillStyle = a.back; g.fillRect(0, 0, W, H); g.fillStyle = '#00000014'; g.beginPath(); g.moveTo(0, H); g.lineTo(200, 0); g.lineTo(0, 0); g.fill(); g.save(); g.translate(104, 128); if (PICTURE[a.draw]) PICTURE[a.draw](g, a); g.restore(); g.textAlign = 'left'; g.textBaseline = 'middle';
+        g.fillStyle = a.ink; fit(g, a.name, 62, 296, 'italic 900'); g.fillText(a.name, 200, 108); g.fillStyle = a.spot === a.back ? a.ink : a.spot; fit(g, a.line, 34, 296, '800'); g.fillText(a.line, 202, 166); }
+      // what kind of board it is stands on the board itself, always, and cannot be left out by a campaign
+      if (campaign.paid) { g.fillStyle = '#10263b'; g.fillRect(0, 0, W, 34); g.fillStyle = '#ffffff'; g.textAlign = 'left'; g.textBaseline = 'middle'; fit(g, 'REKLAM · ' + campaign.sponsor, 22, W - 28, '800'); g.fillText('REKLAM · ' + campaign.sponsor, 14, 18); } else if (campaign.kind === 'sample') { g.globalAlpha = .75; g.font = '600 15px Montserrat, sans-serif'; g.textAlign = 'right'; g.textBaseline = 'middle'; g.fillStyle = a.ink; g.fillText('nümunə', W - 14, H - 16); }
+  }
+  // ---------- campaigns: the signed list from the internet, kept on the device; without it the one that came with the game ----------
+  const hex = b => [...new Uint8Array(b)].map(v => v.toString(16).padStart(2, '0')).join(''), sha = async b => hex(await crypto.subtle.digest('SHA-256', b));
+  /** The list under a right signature, or null. text: signature in hex, new line, JSON. own: the key of the owner, which opens nothing but his list of boards. */
+  async function signed(text, own) { try { const n = text.indexOf('\n'), s = text.slice(0, n), body = text.slice(n + 1); if (!/^([0-9a-f]{2})+$/.test(s)) return null; const key = await crypto.subtle.importKey('spki', Uint8Array.from(atob(own || KEY), c => c.charCodeAt(0)), own ? { name: 'ECDSA', namedCurve: 'P-256' } : { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify']); return await crypto.subtle.verify(own ? { name: 'ECDSA', hash: 'SHA-256' } : 'RSASSA-PKCS1-v1_5', key, Uint8Array.from(s.match(/../g), h => parseInt(h, 16)), new TextEncoder().encode(body)) ? JSON.parse(body) : null; } catch { return null; } }
+  let shelf = null; const open = () => shelf || (shelf = new Promise((ok, no) => { const r = indexedDB.open('kuchago-ads', 1); r.onupgradeneeded = () => r.result.createObjectStore('f'); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); })), box = async (k, v) => { const d = await open(); return new Promise((ok, no) => { const s = d.transaction('f', v === undefined ? 'readonly' : 'readwrite').objectStore('f'), r = v === undefined ? s.get(k) : s.put(v, k); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); }); };
+  const picture = async b => { const u = URL.createObjectURL(new Blob([b])); try { const i = new Image(); i.src = u; await i.decode(); return i.naturalWidth === 1024 && i.naturalHeight === 512 ? i : null; } catch { return null; } finally { setTimeout(() => URL.revokeObjectURL(u), 5000); } };
+  /** Before the first board is built. parent: what the parents have chosen. Never waits for the internet. */
+  async function start(parent) {
+    let list = null; try { list = await (await fetch('campaigns.json')).json(); } catch { list = { serial: 0, campaigns: [], policy: {} }; }
+    try { const t = await box('list'), n = t && await signed(t); if (n && n.serial > list.serial) list = n; } catch { /* no store: the list of the game */ }
+    const serial = list.serial; owner = list.owner || ''; ownSerial = 0; if (owner) try { const t = await box('owner'), n = t && await signed(t, owner); if (n) { list = B.merge(list, n); ownSerial = n.serial; } } catch { /* without it */ }
+    manager = new B.BillboardManager({ policy: list.policy, parent }); manager.load(list.campaigns, Date.now()); manager.serial = serial; server = reach(list.report); if (manager.refused.length) console.info('boards left out', JSON.stringify(manager.refused));
+    for (const c of manager.campaigns) for (const a of c.assets) if (a.image) try { const b = await box(a.image); if (b && await sha(b) === a.image) stored[a.image] = await picture(b); } catch { /* left out */ }
+    for (const c of manager.campaigns) c.assets = c.assets.filter(a => !a.image || stored[a.image]); const now = Date.now();
+    assets = manager.campaigns.filter(c => manager.allowed(c, now) || !manager.parent.boards).flatMap(c => c.assets.map(asset => ({ campaign: c, asset }))).slice(0, MOST); for (const c of manager.campaigns) c.assets = c.assets.filter(a => assets.some(q => q.asset === a)); return manager;
+  }
+  /** Looks for a newer list; it is used from the next start on, after all its pictures are here and right. */
+  async function refresh() {
+    if (!window.Native || !window.crypto || !crypto.subtle) return false; const a = await newer('campaigns.txt', 'list', null, manager.serial), b = owner ? await newer('owner.txt', 'owner', owner, ownSerial) : false; return a || b;
+  }
+  let owner = '', ownSerial = 0;
+  async function newer(file, name, key, have) { try { const r = await fetch(SOURCE + file, { cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer' }); if (!r.ok) return false; const text = await r.text(), n = text.length < 400000 && await signed(text, key); if (!n || !(n.serial > have)) return false;
+      const test = new B.BillboardManager(); test.load(n.campaigns, Date.now()); for (const c of test.campaigns) for (const a of c.assets) if (a.image && !await box(a.image)) { const q = await fetch(SOURCE + 'f/' + a.image, { credentials: 'omit', referrerPolicy: 'no-referrer' }), b = await q.arrayBuffer(); if (b.byteLength > 400000 || await sha(b) !== a.image) throw new Error('picture'); await box(a.image, b); } await box(name, text); return true; } catch { return false; }
+  }
+  // ---------- screens: a picture stands for 14 s, then the next one comes up in 2 s. No film, no flashing, no sound. ----------
+  let glass = null;
+  const tile = (asset, sides) => { const k = assets.findIndex(q => q.asset === asset), u0 = (k % COLS + .004) / COLS, u1 = (k % COLS + .996) / COLS, v1 = 1 - (Math.floor(k / COLS) + .006) / ROWS, v0 = 1 - (Math.floor(k / COLS) + .994) / ROWS, o = []; for (let s = 0; s < sides; s++) o.push(u0, v0, u1, v0, u1, v1, u0, v0, u1, v1, u0, v1); return o; };
+  function screen(a, at, dir) {
+    if (!glass) glass = new THREE.MeshLambertMaterial({ map: texture, emissiveMap: texture, color: 0x8a8a8a, emissive: 0xffffff, emissiveIntensity: .8 }); const sides = a.wall ? [1] : [1, -1], layer = (asset, d, m) => { const p = [], n = []; for (const q of sides) for (const [x, y] of [[0, 0], [1, 0], [1, 1], [0, 0], [1, 1], [0, 1]]) { p.push(...at((x - .5) * 8.4 * q, 3.65 + y * 4.2, d * q)); n.push(...dir(0, 0, q)); } const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(n, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(tile(asset, sides.length), 2)); return new THREE.Mesh(g, m); };
+    if (!a.list) a.list = [{ campaign: a.campaign, asset: a.asset }]; const top = glass.clone(); top.transparent = true; top.opacity = 0; top.polygonOffset = true; top.polygonOffsetFactor = top.polygonOffsetUnits = -2; const now = Math.max(0, a.list.findIndex(q => q.asset === a.asset)), under = layer(a.asset, .2, glass), over = layer(a.asset, .215, top); over.userData.fade = true; over.visible = false; a.led = { under, over, i: now, t: Math.abs(a.x * 7 + a.z) % B.LED.hold, sides: sides.length }; return [under, over];
+  }
+  /** Moves the screens on. still: the place that must not change now (the slow picture is at it). */
+  function tick(dt, where, still) {
+    for (const w of where) for (const p of scene[w] || []) { const s = p.led; if (!s || p.list.length < 2 || p === still && s.t < B.LED.hold) continue; const before = s.t; s.t += Math.min(dt, .25); if (s.t < B.LED.hold) continue; const next = (s.i + 1) % p.list.length, q = p.list[next], uv = o => { o.geometry.attributes.uv.array.set(tile(q.asset, s.sides)); o.geometry.attributes.uv.needsUpdate = true; };
+      if (before < B.LED.hold) { uv(s.over); s.over.visible = manager.parent.boards; } const k = (s.t - B.LED.hold) / B.LED.fade; s.over.material.opacity = Math.min(1, k); if (k >= .5 && p.asset !== q.asset) { p.asset = q.asset; p.campaign = q.campaign; analytics.now.delete(p.id); } if (k >= 1) { uv(s.under); s.over.visible = false; s.over.material.opacity = 0; s.i = next; s.t = 0; } }
+  }
+  // ---------- the page with the result ----------
+  let before = '', times = 0;
+  /** A small picture for the page with the result, or null: {canvas, paid, sponsor, place}. Nothing on it can be clicked. */
+  function result(country) {
+    const p = manager.one({ id: 'result' + ++times, type: 'result', terrain: 'city', country: country || '*' }, Date.now(), before); if (!p) return null; before = p.asset.id; const c = document.createElement('canvas'); c.width = W; c.height = H; const paint = () => one(c.getContext('2d'), p); paint(); if (document.fonts) document.fonts.ready.then(paint); analytics.on = manager.parent.counting; analytics.placed([p]); return { canvas: c, kind: p.campaign.kind, sponsor: p.campaign.sponsor, text: p.asset.alt, place: p };
+  }
+  // ---------- the report: sums only, only if a parent has allowed it, at most once in seven days ----------
+  let server = null; const reach = r => r && /^https:\/\/[a-z0-9]{10,40}\.supabase\.co$/.test(r.url) && /^[\w.-]{20,300}$/.test(r.key) ? { url: r.url, key: r.key } : null, WEEK = 7 * 864e5;
+  async function send(force) {
+    if (!server || !manager.parent.share || !manager.parent.counting) return 'off'; let last = 0; try { last = +localStorage.getItem('kuchago-sent') || 0; } catch { return 'off'; } if (!force && Date.now() - last < WEEK && Date.now() >= last) return 'later'; const rows = analytics.parcel(manager.campaigns.filter(c => c.kind !== 'house').map(c => c.id)).slice(0, 60); if (!rows.length) return 'empty';
+    try { const r = await fetch(server.url + '/rest/v1/rpc/kg_report', { method: 'POST', credentials: 'omit', referrerPolicy: 'no-referrer', headers: { apikey: server.key, 'Content-Type': 'application/json' }, body: JSON.stringify({ p: rows }) }); if (!r.ok) return 'failed'; analytics.delivered(); keep(); localStorage.setItem('kuchago-sent', Date.now()); return 'sent'; } catch { return 'failed'; }
+  }
+  /**
+   * Meshes for boards standing at list = [{x, y, z, yaw, size}]: z runs north, yaw is the way of a driver who reads the front.
+   * plain = the material of posts and frames. size = squares of the map that are drawn together. where = race, free or real:
+   * scene[where] then holds the boards that stand there. wall: hangs on a house, without a post. up: metres of its middle above y.
+   */
+  function build(places, plain, size = 400, where = 'race', keep = [], around = []) {
+    const list = manager.assign(places, Date.now(), keep, around); for (const p of list) { const S = p.size * 1; p.cy = p.y + (p.wall ? p.up : 5.75 * S); p.w = 8.4 * S; p.h = 4.2 * S; } scene[where] = list;
+    if (!list.length) return meshes[where] = []; if (!mat) { texture = sheet(); mat = new THREE.MeshLambertMaterial({ map: texture, emissiveMap: texture, emissive: 0xffffff, emissiveIntensity: .35 }); }
+    const by = new Map(); list.forEach(a => { const i = assets.findIndex(q => q.asset === a.asset), k = Math.floor(a.x / size) + ',' + Math.floor(a.z / size); (by.get(k) || by.set(k, []).get(k)).push([a, i]); });
+    const out = [], steel = [.24, .27, .31], light = [.62, .66, .7];
+    for (const l of by.values()) {
+      const P = [], N = [], C = [], p = [], n = [], u = [];
+      for (const [a, i] of l) {
+        const S = a.size, lift = a.wall ? a.up / S - 5.75 : 0, s = Math.sin(-a.yaw), c = Math.cos(-a.yaw), at = (x, y, z) => [a.x + (x * c + z * s) * S, a.y + (y + lift) * S, -a.z + (z * c - x * s) * S], dir = (x, y, z) => [x * c + z * s, y, -x * s + z * c];
+        const box = (x, y, z, w, h, d, col) => { for (const [nx, ny, nz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) { const A = nx ? [0, 1, 0] : ny ? [0, 0, 1] : [1, 0, 0], B = [ny * A[2] - nz * A[1], nz * A[0] - nx * A[2], nx * A[1] - ny * A[0]], q = (e, f) => at(x + (nx + A[0] * e + B[0] * f) * w / 2, y + (ny + A[1] * e + B[1] * f) * h / 2, z + (nz + A[2] * e + B[2] * f) * d / 2); for (const v of [q(-1, -1), q(1, -1), q(1, 1), q(-1, -1), q(1, 1), q(-1, 1)]) { P.push(...v); N.push(...dir(nx, ny, nz)); C.push(...col); } } };
+        if (!a.wall) box(0, 1.4, 0, .5, 4.8, .5, steel); else for (const x of [-3, 3]) for (const y of [4.4, 7.1]) box(x, y, -.7 / S, .16, .16, 1.4 / S, steel); box(0, 5.75, 0, a.type === 'led' ? 8.9 : 8.7, a.type === 'led' ? 4.7 : 4.5, .36, a.type === 'led' ? [.05, .06, .08] : light); if (a.type !== 'led') for (const x of [-3, 0, 3]) for (const q of [-1, 1]) { box(x, 8.1, q * .7, .09, .09, 1.2, steel); box(x, 8.05, q * 1.3, .5, .14, .24, steel); }
+        if (a.type === 'led') out.push(...screen(a, at, dir)); else for (const q of a.wall ? [1] : [1, -1]) { const k = i, u0 = (k % COLS + .004) / COLS, u1 = (k % COLS + .996) / COLS, v1 = 1 - (Math.floor(k / COLS) + .006) / ROWS, v0 = 1 - (Math.floor(k / COLS) + .994) / ROWS;
+          for (const [x, y] of [[0, 0], [1, 0], [1, 1], [0, 0], [1, 1], [0, 1]]) { p.push(...at((x - .5) * 8.4 * q, 3.65 + y * 4.2, .2 * q)); n.push(...dir(0, 0, q)); u.push(x ? u1 : u0, y ? v1 : v0); } }
+      }
+      if (p.length || P.length) { const make = (a, b, m, more) => { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(a, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(b, 3)); for (const k in more) g.setAttribute(...more[k]); const o = new THREE.Mesh(g, m); o.castShadow = true; return o; };
+      out.push(make(P, N, plain, [['color', new THREE.Float32BufferAttribute(C, 3)]])); if (p.length) out.push(make(p, n, mat, [['uv', new THREE.Float32BufferAttribute(u, 2)]])); }
+    }
+    meshes[where] = out; for (const m of out) m.visible = manager.parent.boards && !m.userData.fade; return out;
+  }
+  /** What parents change works at once for hiding; sponsors come or go with the next start. */
+  function parent(p) { Object.assign(manager.parent, p); for (const l of Object.values(meshes)) for (const m of l) m.visible = manager.parent.boards && !m.userData.fade; }
+  const analytics = new B.AdvertisementAnalytics((() => { try { return JSON.parse(localStorage.getItem('kuchago-boards')); } catch { return null; } })(), (() => { try { return JSON.parse(localStorage.getItem('kuchago-boards-sent')); } catch { return null; } })()), keep = () => { try { localStorage.setItem('kuchago-boards', JSON.stringify(analytics.sums)); localStorage.setItem('kuchago-boards-sent', JSON.stringify(analytics.sent)); } catch { /* only for this session */ } };
+  const told = new Set(), count = where => { analytics.on = manager.parent.counting; const l = (scene[where] || []).filter(p => !told.has(where + p.id)); for (const p of l) told.add(where + p.id); analytics.placed(l); };
+  /** The four corners of a picture on the screen's axes, and the way it looks. */
+  const corners = p => { const c = Math.cos(p.yaw), s = Math.sin(p.yaw); return [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]) => [p.x + c * a * p.w / 2, p.cy + b * p.h / 2, -(p.z - s * a * p.w / 2)]); };
+  /** Counts what is in the picture. sight(a, b) → 0..1 */
+  function watch(camera, width, height, where, sight, dt) {
+    analytics.on = manager.parent.counting; if (!analytics.on || !manager.parent.boards) return; const e = camera.position, m = new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).elements;
+    for (const w of where) for (const p of scene[w] || []) { const dx = e.x - p.x, dz = -e.z - p.z, d = Math.hypot(dx, dz); if (d > 200) continue; const f = -(dx * Math.sin(p.yaw) + dz * Math.cos(p.yaw)) / (d || 1), facing = p.wall ? f : Math.abs(f), q = corners(p), v = facing > 0 ? B.project(q, m, width, height) : { inside: 0, pixels: 0 }; let open = 0; if (v.inside > 0) { const from = [e.x, e.y, -e.z]; for (const c of [[p.x, p.cy, -p.z], ...q]) open += sight(from, [c[0] * .94 + p.x * .06, c[1] * .94 + p.cy * .06, -c[2] * .94 + p.z * .06]) / 5; } analytics.observe(p, { distance: d, facing, inside: v.inside, open, pixels: v.pixels }, dt); }
+  }
+  return { tick, result, send, get server() { return server; }, count, watch, analytics, keep, corners, start, refresh, build, parent, scene, signed, get manager() { return manager; } };
+})();
