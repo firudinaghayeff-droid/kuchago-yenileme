@@ -1,0 +1,64 @@
+'use strict';
+// Spring, summer, autumn and winter: colours of the world and what falls from the sky. Used by both game modes.
+window.Seasons = function (scene) {
+  const LIST = [ // rain: part of each minute with rain; slip: grip of the road; grey: how cloudy without rain
+    { id: 'spring', name: 'Yaz', say: 'Yaz gəldi! Çiçəklər açıb', rain: .28, slip: 1, grey: 0, fall: [0xffb0d2, 0xffe3ee, .2, 1.1, 1.2], map: ['#86c45e', '#5aa04c'] },
+    { id: 'summer', name: 'Yay', say: 'Yay gəldi! Hava isti, günəşli', rain: 0, slip: 1, grey: 0, fall: null, map: ['#7fae5c', '#4f8a48'] },
+    { id: 'autumn', name: 'Payız', say: 'Payız gəldi! Yarpaqlar tökülür', rain: .5, slip: .95, grey: .25, fall: [0xe08a2c, 0xc2401f, .3, 1.7, 2.2], map: ['#bd9a52', '#9a6a35'] },
+    { id: 'winter', name: 'Qış', say: 'Qış gəldi! Yol sürüşkəndir', rain: 0, slip: .85, grey: .55, fall: [0xffffff, 0xffffff, .2, 2.4, 1], map: ['#e6eef3', '#c3d3cf'] },
+  ];
+  let now = LIST[1], wet = 0, time = 0, shelter = 0;
+  const cam = { value: new THREE.Vector3() }, T = { value: 0 }, wind = { value: new THREE.Vector3() }, on = { value: 0 }, wetOn = { value: 0 };
+  const place = 'uniform vec3 cam,wind;uniform float T;vec3 at(vec3 s,vec3 v){vec3 b=vec3(36.,16.,36.);vec3 p=mod(s*b+v*T-cam,b)-b*.5;return p+cam;}';
+  // rain: short lines that lean against the way the car drives
+  const N = 1000, a = new Float32Array(N * 6), e = new Float32Array(N * 2); for (let i = 0; i < N; i++) { const s = [Math.random(), Math.random(), Math.random()]; a.set(s, i * 6); a.set(s, i * 6 + 3); e[i * 2 + 1] = 1; }
+  const rg = new THREE.BufferGeometry(); rg.setAttribute('position', new THREE.BufferAttribute(a, 3)); rg.setAttribute('end', new THREE.BufferAttribute(e, 1));
+  const rain = new THREE.LineSegments(rg, new THREE.ShaderMaterial({ transparent: true, depthWrite: false, uniforms: { cam, T, wind, on: wetOn }, vertexShader: place + 'attribute float end;varying float f;void main(){vec3 v=vec3(1.5,-24.,1.);vec3 p=at(position,v);p+=(v-wind)*end*.034;f=1.-end;gl_Position=projectionMatrix*viewMatrix*vec4(p,1.);}', fragmentShader: 'uniform float on;varying float f;void main(){gl_FragColor=vec4(.82,.89,.96,on*(.35+.5*f));}' }));
+  // petals, leaves and snow: turning little sprites
+  const M = 1500, b = new Float32Array(M * 3), r = new Float32Array(M); for (let i = 0; i < M; i++) { b[i * 3] = Math.random(); b[i * 3 + 1] = Math.random(); b[i * 3 + 2] = Math.random(); r[i] = Math.random(); }
+  const pg = new THREE.BufferGeometry(); pg.setAttribute('position', new THREE.BufferAttribute(b, 3)); pg.setAttribute('rnd', new THREE.BufferAttribute(r, 1));
+  const pu = { cam, T, wind, on, c1: { value: new THREE.Color() }, c2: { value: new THREE.Color() }, size: { value: .2 }, speed: { value: 1 }, sway: { value: 1 }, round: { value: 0 }, h: { value: 400 } };
+  const bits = new THREE.Points(pg, new THREE.ShaderMaterial({ transparent: true, depthWrite: false, uniforms: pu,
+    vertexShader: place + 'attribute float rnd;uniform float size,speed,sway,h;varying float q,k;void main(){k=rnd;q=T*(1.+rnd*2.)+rnd*40.;vec3 p=at(position,vec3(sway*.8,-speed*(.7+.6*rnd),.5));p.x+=sin(T*1.3+rnd*50.)*.5*sway;p.z+=cos(T*1.1+rnd*70.)*.4*sway;vec4 m=viewMatrix*vec4(p,1.);gl_Position=projectionMatrix*m;gl_PointSize=min(26.,size*(.6+.8*rnd)*h/max(.6,-m.z));}',
+    fragmentShader: 'uniform vec3 c1,c2;uniform float on,round;varying float q,k;void main(){vec2 u=gl_PointCoord-.5;float d;if(round>.5)d=length(u)*2.;else{float s=sin(q),c=cos(q);u=mat2(c,-s,s,c)*u;u.x/=.35+.4*abs(sin(q*.7));d=length(u)*2.+abs(u.y)*.35;}if(d>1.||k>on)discard;gl_FragColor=vec4(mix(c1,c2,fract(k*7.)),round>.5?.9*(1.-d*d):.95);\n#include <colorspace_fragment>\n}' }));
+  rain.frustumCulled = bits.frustumCulled = false; rain.renderOrder = bits.renderOrder = 5; scene.add(rain, bits); rain.visible = bits.visible = false;
+
+  // ---------- colours ----------
+  const hash = (x, y, z) => { const v = Math.sin(x * 12.99 + y * 47.1 + z * 78.23) * 43758.5; return v - Math.floor(v); }, C = h => { const c = new THREE.Color(h); return [c.r, c.g, c.b]; }, mix = (p, q, t) => [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t, p[2] + (q[2] - p[2]) * t], green = c => c[1] > c[0] * 1.04 && c[1] > c[2] * 1.25;
+  const SNOW = C(0xf2f7fb), FRESH = C(0x7ed348), OCHRE = C(0xc29a45), RUST = C(0xa85a26), BLOOM = [C(0xf7a8cb), C(0xffd9e8), C(0xf48fb8)], GOLD = [C(0xe07b22), C(0xc8391f), C(0xedb52f)], BARE = C(0x9a8b7d), ICE = C(0xc3ccd4);
+  const RULES = { // what each kind of thing looks like: (colour, normal y, x, y, z of the corner, number of the triangle) -> colour
+    ground: { spring: c => green(c) ? mix(c, FRESH, .45) : c, autumn: (c, ny, x, y, z) => green(c) ? mix(c, mix(OCHRE, RUST, Math.max(0, Math.sin(x / 37 + 1.3 * Math.sin(z / 51)) * Math.cos(z / 43 + x / 90)) * .75), .62) : c, winter: c => mix(c, SNOW, green(c) ? .92 : c[0] > .6 && c[2] < c[0] * .8 ? .45 : .8) },
+    road: { winter: (c, ny, x, y, z) => mix(c, ICE, c[0] > .5 ? .1 : .28 + .1 * Math.sin(x / 9) * Math.cos(z / 11)), autumn: c => mix(c, [0, 0, 0], .12) },
+    top: { winter: (c, ny) => ny > .3 ? mix(c, SNOW, .9) : c }, // roofs, rocks, houses
+    far: { spring: c => mix(c, FRESH, .1), autumn: c => mix(c, OCHRE, .25), winter: c => mix(c, SNOW, .72) },
+    pine: { spring: c => green(c) ? mix(c, FRESH, .2) : c, winter: (c, ny, x, y) => green(c) ? mix(c, SNOW, hash(x, y, 3) > .35 ? .8 : .25) : c },
+    tree: { spring: (c, ny, x, y, z, k) => green(c) ? mix(c, BLOOM[k % 3], .88) : c, autumn: (c, ny, x, y, z, k) => green(c) ? mix(c, mix(GOLD[k % 3], GOLD[2], .35), .86).map(v => v * (.55 + .9 * Math.min(1, (c[1] / .2)))) : c, winter: (c, ny) => green(c) ? (ny > .05 ? SNOW : BARE) : c },
+    palm: { winter: (c, ny) => green(c) && ny > .2 ? mix(c, SNOW, .5) : c },
+  };
+  /** Repaints a mesh with vertex colours for the season. */
+  function paint(geometry, kind, id) { const go = painter(geometry, kind, id); while (!go(1e9)) { /* all at once */ } }
+  /** The same in small steps, for a change during the drive: each call paints up to n corners, sends only those to the chip and says whether it is done. */
+  function painter(geometry, kind, id) {
+    let i = 0; return n => {
+      const attr = geometry.attributes.color, col = attr.array, base = geometry.userData.base || (geometry.userData.base = col.slice()), f = RULES[kind] && RULES[kind][id], flat = !geometry.index, from = i, to = Math.min(col.length, i + Math.ceil(n / 3) * 9);
+      if (!f) col.set(base.subarray(from, to), from); else { const p = geometry.attributes.position.array, m = geometry.attributes.normal.array; for (let j = from; j < to; j += 3) { const t = flat ? j - j % 9 : j, c = f([base[j], base[j + 1], base[j + 2]], m[t + 1], p[t], p[t + 1], p[t + 2], Math.floor(j / 18)); col[j] = c[0]; col[j + 1] = c[1]; col[j + 2] = c[2]; } }
+      i = to; if ((from || to < col.length) && attr.addUpdateRange) attr.addUpdateRange(from, to - from); attr.needsUpdate = true; return i >= col.length;
+    };
+  }
+  /** One plain colour (a number) for the season, for things painted in a single colour. */
+  const tone = (hex, id) => { const f = RULES.ground[id], c = C(hex); if (!f || !green(c)) return hex; const q = f(c, 1, 0, 0, 0, 0); return new THREE.Color(q[0], q[1], q[2]).getHex(); };
+  return {
+    LIST, paint, painter, tone, get now() { return now; }, get wet() { return wet; },
+    get grey() { return Math.max(now.grey, wet); }, get slip() { return now.slip * (1 - .1 * wet); },
+    warp(s) { time = s; },
+    set(k) { now = LIST[k]; time = 8; const f = now.fall; if (f) { pu.c1.value.setHex(f[0]); pu.c2.value.setHex(f[1]); pu.size.value = f[2]; pu.speed.value = f[3]; pu.sway.value = f[4]; pu.round.value = now.id === 'winter' ? 1 : 0; } },
+    /** cover 0..1: under a roof. few: draw less on slow phones. */
+    frame(dt, camera, vx, vz, cover, few, height) {
+      time += dt; T.value = (T.value + dt) % 9200; shelter += (cover - shelter) * Math.min(1, dt * 6);
+      const want = now.rain && (time % 64) / 64 > 1 - now.rain ? 1 : 0; wet += (want - wet) * Math.min(1, dt * .5);
+      cam.value.copy(camera.position); wind.value.set(vx, 0, -vz); pu.h.value = height * camera.projectionMatrix.elements[5] * .5;
+      wetOn.value = wet * (1 - shelter); rain.visible = wetOn.value > .03; rg.setDrawRange(0, few ? N : N * 2);
+      on.value = (now.fall ? (now.id === 'winter' ? .75 + .25 * Math.sin(time / 9) : .26 * (1 - .5 * wet) + .08 * Math.sin(time / 7)) : 0) * (1 - shelter) * (few ? .6 : 1); bits.visible = on.value > .02;
+    },
+  };
+};

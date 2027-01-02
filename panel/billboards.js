@@ -9,7 +9,7 @@
   /** Words that send a creative back to a person even if its category is allowed (Azerbaijani, Russian, English). */
   const BLOCKED = /(?<!\p{L})(alkoqol|alcohol|алкогол|pivə|beer|пиво|araq(?!\p{L}*əş)|vodka|водк|şərab|wine|вино|tütün|siqaret|tobacco|cigar|сигарет|vape|вейп|qəlyan|kazino|casino|казино|qumar|gambl|азартн|mərc|bet(s|ting)?(?!\p{L})|ставк|lotere|lottery|лотере|tanışlıq|dating|знакомств|seks|sex|секс|silah|weapon|оруж|kredit|loan|кредит|kripto|crypto|крипто|yalnız bu gün|indi al|tez al|buy now|купи сейчас|valideyninə de|ask your parents|попроси родител|pulsuz hədiyyə|free gift|www\.|https?:|qr(?!\p{L}))|\.(com|az|ru|net)(?!\p{L})/iu;
   const blocked = s => BLOCKED.test(s) || BLOCKED.test(s.toLocaleLowerCase('az').replace(/i\u0307/g, 'i')); // İ and I are two letters here
-  const SPACE = 110; // metres between any two boards
+  const SPACE = 170; // metres between any two boards
   const TYPES = ['road', 'premium', 'city', 'gas', 'race', 'led', 'bridge', 'tunnel', 'result'], KINDS = ['house', 'sample', 'paid'], TERRAIN = ['city', 'village', 'country', 'mountain', 'coast', 'circuit'];
   const STATES = ['draft', 'submitted', 'approved', 'rejected', 'withdrawn'];
 
