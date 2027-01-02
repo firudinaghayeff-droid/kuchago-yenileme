@@ -1,0 +1,381 @@
+// Driving rules without graphics. car() mirrors VehicleModel.cs, so tuning found here moves to the TV game.
+// Axes are Unity's: x right, z forward, yaw clockwise from above, in radians.
+(function (g) {
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const TURBO = { secs: 4, refill: 7, push: 2.2, kmh: 70 };
+  /**
+   * Child, teenager, pro: three cars in one. limit: km/h; car: what the player's car gets. pull: how hard it accelerates, breath: up to
+   * which speed (m/s) the engine has its full strength, least: what even the slowest car reaches, extra and push: the turbo.
+   * field: how fast rivals may be compared with what they do for a teenager.
+   */
+  const GRADES = [
+    { limit: 100, field: .78, car: { pull: .72, breath: 16, least: 110, extra: 20, push: 1.3 } },
+    { limit: 150, field: 1, car: { pull: .9, breath: 20, least: 160, extra: 35, push: 1.7 } },
+    { limit: 220, field: 1.22, car: { pull: 1.1, breath: 36, least: 212, extra: 40, push: 2.2 } },
+  ];
+  // Arcade factors on top of the TV values, added after the first drive felt too slow.
+  const POWER = { acc: 2.4, top: 1.2, grip: 1.9, brk: 1.8 };
+  const BACK = 3.2; // how much more a brake nudge needs than a gas nudge
+  const HALF = 7; // half the road width, metres
+
+  const DEFAULTS = { full: 24, dead: 3, curve: 1.4, smooth: 0.04, pitch: 1, help: 0.5, limit: 150, auto: true, swerve: .65, inv: false, car: 0, sound: true, pace: 1, level: 0 };
+
+  /** One physics step. i = {s, g, b, r, h}; t adds what the browser version tries out: speed limit and grass. */
+  function step(c, i, dt, limit, onGrass, turbo) {
+    // kick: a short extra push right after a gas nudge, so that it is felt at once.
+    const k = c.cfg, kick = i.k > 0 ? 1.6 : 1, near = Math.abs(c.v) <= 1;
+    let changing = !!i.r !== c.rev;
+    if (changing && near) { c.rev = !!i.r; changing = false; }
+    let top = c.rev ? 20 : Math.max(k.top, c.least || 0), held = 0;
+    if (limit > 0 && limit < top) { held = limit; top = c.least && !c.rev ? Math.min(top, limit * 1.3) : limit; } // the player's car really reaches its limit and stays there
+    if (onGrass) top = Math.min(top, 65);
+    if (turbo && !c.rev) { const e = c.extra || TURBO.kmh; top += e; if (held) held += e; }
+    if (!held || held > top) held = top;
+    const topMs = top / 3.6, heldMs = held / 3.6, dir = c.rev ? -1 : 1, along = c.v * dir;
+    const drive = changing ? 0 : (turbo && !c.rev ? k.acc * (c.push || TURBO.push) : i.g * k.acc * (c.pull || 1) * kick) * Math.max(0, 1 - (along / topMs) ** 2) * clamp((heldMs - along) / .8 + .25, 0, 1);
+    const resist = 0.15 + 0.0002 * c.v * c.v + (i.g < 0.05 ? 1.2 : 0);
+    let brake = Math.max(i.b, changing ? 0.6 : 0) * k.brk + (i.h ? 6 : 0);
+    if (along > heldMs + .3) brake += onGrass ? 7 : 3;
+    c.v += dir * drive * dt;
+    const slow = (resist + brake) * dt;
+    c.v = Math.abs(c.v) <= slow && drive <= resist + brake ? 0 : c.v - Math.sign(c.v) * Math.min(slow, Math.abs(c.v));
+    const fade = 1 / (1 + c.v * c.v / k.fade);
+    c.wheel = clamp(i.s, -1, 1) * k.max * Math.max(0.12, fade);
+    const lim = k.grip / Math.max(1, Math.abs(c.v));
+    c.rate = clamp(c.v * Math.tan(c.wheel * Math.PI / 180) / k.base, -lim, lim);
+    c.yaw += c.rate * dt;
+    c.x += Math.sin(c.yaw) * c.v * dt;
+    c.z += Math.cos(c.yaw) * c.v * dt;
+  }
+
+  /**
+   * Makes the speed live: the engine pulls less the faster the car goes, gear changes and bends cost
+   * a little, hills slow it down or push it. Call before step; changes i.g and the speed.
+   * down = slope of the road in radians, positive when the nose points down.
+   */
+  function live(c, i, dt, down) {
+    const v = Math.abs(c.v), x = v * 3.6 / c.cfg.top * c.cfg.gears;
+    c.time = (c.time || 0) + dt; c.cut = Math.max(0, (c.cut || 0) - dt);
+    if (c.g === undefined || c.rev) c.g = Math.floor(x);
+    if (x >= c.g + 1 && c.g < c.cfg.gears - 1) { c.g++; if (v > 5) c.cut = .26; } else if (x < c.g - .3) c.g--;
+    const breath = .9 + .1 * Math.sin(c.time * .8) * Math.sin(c.time * .37 + 1); // wind and small bumps
+    i.g *= Math.min(1, (c.breath || 16) / Math.max(1, v)) * breath * (c.cut > 0 ? .1 : 1);
+    if (v > 3) c.v -= Math.sign(c.v) * dt * (Math.min(18, Math.abs(c.rate * c.v)) * .16 + (c.cut > 0 ? 3 : 0));
+    if (v > 2 || i.g > .1) c.v += 12 * Math.sin(down || 0) * dt;
+  }
+
+  const gear = c => c.rev ? 'R' : 'D' + Math.min(c.cfg.gears, 1 + Math.floor(Math.abs(c.v) * 3.6 / c.cfg.top * c.cfg.gears));
+
+  function track(centre) {
+    const n = centre.length, at = i => centre[((i % n) + n) % n];
+    const gap = i => { const a = at(i), b = at(i + 1); return Math.hypot(b[0] - a[0], b[1] - a[1]); };
+    const bend = centre.map((_, i) => { // curvature over about three points
+      const a = at(i - 1), b = at(i), c = at(i + 1);
+      let d = Math.atan2(c[0] - b[0], c[1] - b[1]) - Math.atan2(b[0] - a[0], b[1] - a[1]);
+      d = Math.atan2(Math.sin(d), Math.cos(d));
+      return Math.abs(d) / Math.max(1, (gap(i - 1) + gap(i)) / 2);
+    });
+    /** Nearest point, searched near the last one so that crossing sections cannot confuse the lap count. */
+    function locate(c, wide) {
+      let best = 1e9, bi = c.i || 0;
+      for (let k = wide ? 0 : -8; k <= (wide ? n : 12); k++) {
+        const i = (((c.i || 0) + k) % n + n) % n, p = centre[i], d = (p[0] - c.x) ** 2 + (p[1] - c.z) ** 2;
+        if (d < best) { best = d; bi = i; }
+      }
+      // Exact sideways distance to the centre line.
+      const seg = i => {
+        const a = at(i), b = at(i + 1), dx = b[0] - a[0], dz = b[1] - a[1], u = clamp(((c.x - a[0]) * dx + (c.z - a[1]) * dz) / (dx * dx + dz * dz), 0, 1);
+        const px = c.x - a[0] - dx * u, pz = c.z - a[1] - dz * u;
+        return { d: Math.hypot(px, pz), side: Math.sign(px * dz - pz * dx) };
+      };
+      const p = seg(bi - 1), q = seg(bi), s = p.d < q.d ? p : q;
+      return { i: bi, off: s.d * s.side };
+    }
+    /** Moves the car's lap progress on. Returns true when a lap is complete. */
+    function progress(c) {
+      const o = c.i, l = locate(c);
+      let d = l.i - o;
+      if (d > n / 2) d -= n; if (d < -n / 2) d += n;
+      c.i = l.i; c.off = l.off; c.run += d;
+      const a = at(l.i), b = at(l.i + 1), g2 = gap(l.i), ax = (b[0] - a[0]) / g2, az = (b[1] - a[1]) / g2;
+      c.pos = c.run + ((c.x - a[0]) * ax + (c.z - a[1]) * az) / g2; // race position, in track points
+      if (c.run >= (c.laps + 1) * n) { c.laps++; return true; }
+      return false;
+    }
+    /** Steering that follows the road, lane metres right of the centre. */
+    function follow(c, lane) {
+      let need = 7 + Math.abs(c.v) * 0.45, i = c.i;
+      while (need > 0) need -= gap(i++);
+      const a = at(i), b = at(i + 1), l = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      const tx = a[0] + (b[1] - a[1]) / l * lane - c.x, tz = a[1] - (b[0] - a[0]) / l * lane - c.z;
+      let e = Math.atan2(tx, tz) - c.yaw;
+      e = Math.atan2(Math.sin(e), Math.cos(e));
+      const want = Math.atan(2 * k(c) * Math.sin(e) / Math.hypot(tx, tz)) * 180 / Math.PI;
+      return clamp(want / (c.cfg.max * Math.max(0.12, 1 / (1 + c.v * c.v / c.cfg.fade))), -1, 1);
+    }
+    const k = c => c.cfg.base;
+    /** Highest safe speed for the road ahead, m/s. */
+    function safe(c, grip, slow = 4, far = 90) {
+      let v = 99, dist = 0;
+      for (let j = 0; dist < far; j++) {
+        const i = c.i + j, r = bend[((i % n) + n) % n];
+        if (r > 1e-3) v = Math.min(v, Math.sqrt(grip / r + 2 * slow * dist));
+        dist += gap(i);
+      }
+      return v;
+    }
+    const length = centre.reduce((s, _, i) => s + gap(i), 0);
+    const spacing = length / n;
+    /** A place on the grid: metres behind the start line, metres right of the centre. */
+    function grid(back, lane) {
+      let i = 0, left = back;
+      while (left > gap(i - 1)) left -= gap(--i);
+      const a = at(i), p = at(i - 1), l = gap(i - 1), dx = (a[0] - p[0]) / l, dz = (a[1] - p[1]) / l;
+      return { x: a[0] - dx * left + dz * lane, z: a[1] - dz * left - dx * lane, yaw: Math.atan2(dx, dz), i: ((i % n) + n) % n, run: i };
+    }
+    return { n, spacing, grid, at, locate, progress, follow, safe, length };
+  }
+
+  const boost = c => ({ ...c, acc: c.acc * POWER.acc, top: Math.round(c.top * POWER.top), grip: c.grip * POWER.grip, brk: c.brk * POWER.brk, fade: 520 });
+  const make = (cfg, x, z, yaw) => ({ cfg: boost(cfg), x, z, yaw, v: 0, rev: false, wheel: 0, rate: 0, i: 0, off: 0, run: 0, laps: 0, grip0: cfg.grip * POWER.grip });
+
+  /**
+   * The three races. grip and gas: the pace the rivals keep on their own. centre: where the pack
+   * likes to be, metres ahead of the player. lo/hi: how far it may slow down or push to stay there.
+   */
+  const LEVELS = [
+    { id: 'easy', name: 'Asan', cars: 4, laps: 2, grip: .80, gas: .85, spread: .10, centre: -4, end: -22, lo: .62, hi: 1.3, wait: 160 },
+    { id: 'medium', name: 'Orta', cars: 6, laps: 3, grip: 1.15, gas: .92, spread: .10, centre: 4, end: -6, lo: .74, hi: 1.32, wait: 260 },
+    { id: 'hard', name: 'Çətin', cars: 8, laps: 3, grip: 1.6, gas: 1, spread: .10, centre: 14, end: 6, lo: .84, hi: 1.34, wait: 420 },
+    { id: 'master', name: 'Usta', cars: 8, laps: 4, grip: 1.85, gas: 1.03, spread: .09, centre: 20, end: 9, lo: .86, hi: 1.34, wait: 600 },
+  ];
+  /** Who races, in order: Claude first, then invented names. [name, car, colour] */
+  const FIELD = [
+    ['Claude', 'suv', 0x2F6FD6], ['Dəmir', 'monster', 0x7A2FB5], ['Alov', 'muscle', 0xE8641B], ['Meh', 'sedan', 0xE9E6DD],
+    ['Şimşək', 'tuner', 0x18B07B], ['Kometa', 'sports', 0xF2B21B], ['Qaya', 'monster', 0x2E9E3E], ['Raket', 'racer', 0x1F9BD1],
+    ['Ulduz', 'tuner', 0xE23D8F], ['Tufan', 'muscle', 0x23262B], ['Qartal', 'supercar', 0xF4F4F0],
+  ];
+
+  /**
+   * One rival's decision. Rivals look for room to pass, slow down behind a car when there is none,
+   * and never steer at the player. skill runs from 0 (slowest of the field) to 1.
+   */
+  function rival(c, all, player, tr, lv, limit, pace, dt) {
+    let block = null, near = 1e9;
+    const reach = 9 + Math.abs(c.v) * 0.5;
+    for (const q of all) {
+      if (q === c) continue;
+      const m = (q.pos - c.pos) * tr.spacing;
+      if (m > 1 && m < reach && m < near && Math.abs(q.off - c.off) < 2.9 && q.v < c.v + 1.5) { block = q; near = m; }
+    }
+    let cap = 1e9;
+    if (block) {
+      let best = null, cost = 1e9;
+      for (const l of [block.off - 3.3, block.off + 3.3]) {
+        if (Math.abs(l) > 5.6) continue;
+        let k = Math.abs(l - c.off) + Math.abs(l) * .2;
+        for (const q of all) { const m = (q.pos - c.pos) * tr.spacing; if (q !== c && q !== block && m > -6 && m < reach && Math.abs(q.off - l) < 2.5) k += 20; }
+        if (k < cost) { cost = k; best = l; }
+      }
+      if (best !== null && cost < 15) c.want = best;
+      if (cost >= 15 || near < 7) cap = Math.max(4, block.v + (near - 7) * .8);
+    } else if (Math.abs(c.off - c.home) > .5) c.want = c.home;
+    // Leave room for whoever is alongside.
+    for (const q of all) {
+      if (q === c || Math.abs((q.pos - c.pos) * tr.spacing) > 6.5) continue;
+      const d = c.off - q.off, room = (c.wide + q.wide) / 2 + .9;
+      if (Math.abs(d) < room) { const l = q.off + (d >= 0 ? room : -room); if (Math.abs(l) < 6) c.want = l; }
+    }
+    c.lane += clamp(c.want - c.lane, -3.2 * dt, 3.2 * dt);
+
+    // The race stays alive: every rival has a wished-for gap to the player that slowly swings, so
+    // cars come past, are caught again and come back. How fast they may go to do it is limited,
+    // so a player who drives well keeps the lead, and one who leaves the road is overtaken.
+    c.clock += dt;
+    const gap = (c.pos - player.pos) * tr.spacing, total = lv.laps * tr.n, last = clamp((player.pos / total - .8) / .15, 0, 1);
+    const swing = (30 * (1 - last) + 10 * last) * Math.sin(c.clock * 2 * Math.PI / c.period + c.phase);
+    const wish = lv.centre * (1 - last) + lv.end * last + c.rank * (22 + 6 * all.length) * (1 - .4 * last) + swing;
+    const lost = Math.abs(player.off) > HALF + .7;
+    player.away = lost ? 3 : Math.max(0, (player.away || 0) - dt / all.length); // they keep pushing for a moment afterwards
+    const talent = 1 - lv.spread * (1 - c.skill), cruise = Math.min(tr.safe(c, 16 * lv.grip * talent), (limit || 215) / 3.6 * lv.gas * talent);
+    const lo = player.away > 0 ? 1 : gap > lv.wait ? lv.lo * .8 : lv.lo;
+    let v = clamp(player.pace + (wish - gap) * .3, cruise * lo, cruise * lv.hi);
+    v = Math.min(v * pace, tr.safe(c, 37), cap);
+    return { s: tr.follow(c, c.lane), g: c.v < v ? 1 : 0, b: c.v > v + 1.5 ? clamp((c.v - v) * .06, .1, .5) : 0, r: false, h: false };
+  }
+
+  /** Cars push each other sideways and never stop each other: a touch must not ruin a child's race. */
+  function touch(a, b, tr) {
+    const dx = a.x - b.x, dz = a.z - b.z;
+    if (Math.abs(dx) > 6 || Math.abs(dz) > 6) return false;
+    const s = Math.sin(a.yaw), c = Math.cos(a.yaw), side = dx * c - dz * s, along = dx * s + dz * c;
+    const w = (a.wide + b.wide) / 2, e = (side / w) ** 2 + (along / 4.6) ** 2;
+    if (e >= 1) return false;
+    const push = (w * Math.sqrt(Math.max(0, 1 - (along / 4.6) ** 2)) - Math.abs(side)) * .25;
+    let dir = Math.sign(side) || 1;
+    if (Math.abs(side) < .3) dir = a.off > b.off ? 1 : -1;
+    for (const [q, d] of [[a, dir], [b, -dir]]) {
+      const room = d > 0 ? HALF - q.off : HALF + q.off, k = push * (room < 1 ? .3 : 1); // nobody is pushed off the road
+      q.x += c * d * k; q.z -= s * d * k;
+    }
+    return true;
+  }
+
+  /** Builds the field on the grid; the player starts at the back. */
+  function field(tr, cars, lv, mine, only) {
+    const total = only ? 2 : lv.cars, list = [], by = id => cars.find(c => c.id === id);
+    for (let k = 0; k < total; k++) {
+      const player = k === total - 1, f = player ? null : FIELD[k], lane = k % 2 ? 2.9 : -2.9;
+      const p = tr.grid(6 + (k >> 1) * 12, lane), cfg = player ? mine : by(f[1]);
+      const c = make(cfg, p.x, p.z, p.yaw);
+      Object.assign(c, { i: p.i, run: p.run, pos: p.run, off: lane, lane, want: lane, name: player ? 'Sən' : f[0], color: player ? mine.color : f[1] === mine.id && f[2] === mine.color ? 0xF2F2EC : f[2], wide: cfg.wide || 2.15, done: 0 });
+      // The best drivers are spread over the grid, so there is always someone to catch.
+      c.skill = player ? 1 : ((k * (total === 8 ? 3 : 7) + 3) % (total - 1)) / Math.max(1, total - 2);
+      c.home = player ? 0 : [-3.4, 1.6, -1, 3.6, .4][k % 5];
+      if (!player) { // enough reserve to fight for a place in any kind of car
+        c.cfg.grip = 40; c.cfg.acc = Math.max(c.cfg.acc, 16); c.cfg.top = Math.max(c.cfg.top, 235);
+        c.rank = total < 3 ? 0 : (((k * (total === 6 ? 2 : 5) + 2) % (total - 1)) / (total - 2) - .5) * 2; // -1 back of the pack .. 1 front
+        c.clock = 0; c.period = 26 + (k * 7) % 17; c.phase = k * 2.4;
+      }
+      list.push(c);
+    }
+    return list;
+  }
+  /** Call once a step before the rivals decide: the player's speed, smoothed. */
+  const watch = (p, dt) => { p.pace = p.pace === undefined ? 0 : p.pace + (Math.abs(p.v) - p.pace) * (1 - Math.exp(-dt / .8)); };
+  /**
+   * Far from the road the car is put back where it left it, rolling. This also means that cutting
+   * across the grass never gains a place. Returns true when it did so.
+   */
+  function leash(c, tr) {
+    if (Math.abs(c.off) <= HALF + .7) { c.exit = null; return false; }
+    if (!c.exit) c.exit = { i: c.i, run: c.run };
+    const gain = (c.run - c.exit.run) * tr.spacing;
+    if (Math.abs(c.off) < 26 && gain < 160) return false;
+    const a = tr.at(c.exit.i), b = tr.at(c.exit.i + 1);
+    Object.assign(c, { x: a[0], z: a[1], yaw: Math.atan2(b[0] - a[0], b[1] - a[1]), v: 9, i: c.exit.i, run: c.exit.run, off: 0, pos: c.exit.run, rate: 0, exit: null });
+    return true;
+  }
+  /** Finished cars first by time, the rest by distance. */
+  const order = list => list.slice().sort((a, b) => (a.done || 1e9) - (b.done || 1e9) || b.pos - a.pos);
+
+  /**
+   * Help for the player: more hold on the road, and an early, gentle lift before a bend, as a good
+   * driver would do. It looks far ahead so that it never needs more than about 13 km/h per second.
+   */
+  function assist(c, i, tr, help, boosted, power) {
+    c.cfg.grip = c.grip0 * (1 + 2.4 * help);
+    c.straight = false; if (c.rev || c.v < 2) return;
+    if (help <= 0) { if (!(i.q > .5)) keep(c, i, tr.follow(c, clamp(c.off, -5, 5)), 3.5, i.s); return; }
+    // The help holds the road while the hands are quiet. A turn that the driver means goes straight through,
+    // also a calm one: a wheel turned further than the road needs is never pulled back.
+    const mine = i.s, road = tr.follow(c, clamp(c.off, -3, 3)), out = Math.sign(i.s), edge = clamp((out * (c.off + drift(c)) - 2) / 2.4, 0, 1) * (1 - .6 * (i.q || 0)); // near the side it is steered to, the help comes back
+    const hold = help * .7 * (1 - .85 * (i.q || 0)) * (1 - .85 * meant(i.s) * (1 - edge));
+    i.s = i.s * (1 - hold) + road * hold; if (power) { const m = reach(c, power) * (1 - .7 * edge * (out * i.s > 0 ? 1 : 0)); i.s = clamp(i.s, Math.min(0, road) - m, Math.max(0, road) + m); } if (!(i.q > .5) && !c.shield) keep(c, i, road, 5, mine);
+    const over = c.v - tr.safe(c, c.cfg.grip * .85, 3, 190);
+    if (over > 0 && !boosted) { const k = clamp(over / 1.5, 0, 1) * Math.min(1, help * 2); i.g *= 1 - k; i.b = Math.max(i.b, .11 * k); }
+  }
+
+  /** How fast the car moves sideways on the road, m/s to the right; called once a step. */
+  function drift(c) { const d = c.offWas === undefined ? 0 : clamp((c.off - c.offWas) * 60, -15, 15); c.offWas = c.off; return c.drift = (c.drift || 0) + (d - (c.drift || 0)) * .25; }
+  /** How surely the driver means this steering: 0 = a trembling hand, 1 = a turn. */
+  const meant = s => clamp((Math.abs(s) - .05) / .17, 0, 1);
+
+  /** Tilt in degrees to steering -1..1, before smoothing. Mirrors Steering.kt. */
+  function shape(tilt, zero, o) {
+    let t = tilt - zero;
+    if (o.inv) t = -t;
+    return Math.pow(clamp((Math.abs(t) - o.dead) / Math.max(1, o.full - o.dead), 0, 1), o.curve) * Math.sign(t);
+  }
+  /**
+   * How a phone lying on its side is held, in degrees. roll: right edge down is positive.
+   * lean: 0 = screen upright, 90 = lying flat; pushing the top edge away raises it.
+   * lean does not change when the phone is only turned like a wheel, so steering never brakes the car.
+   */
+  function pose(beta, gamma, angle) {
+    const b = beta * Math.PI / 180, y = gamma * Math.PI / 180;
+    return poseUp(-Math.cos(b) * Math.sin(y), Math.sin(b), Math.cos(b) * Math.cos(y), angle);
+  }
+  /** The same from the world's up direction in device axes (a unit vector), as gravity gives it. */
+  function poseUp(x, v, n, angle) {
+    const a = ((angle % 360) + 360) % 360, deg = 180 / Math.PI;
+    const right = a === 90 ? -v : a === 180 ? -x : a === 270 ? v : x, up = a === 90 ? x : a === 180 ? -v : a === 270 ? -x : v;
+    const l = Math.asin(clamp(n, -1, 1)) * deg;
+    return { roll: Math.atan2(-right, Math.max(up, 0.5)) * deg, lean: up >= 0 ? l : 180 - l };
+  }
+  /**
+   * Notices a nudge of the top edge: returns 1 (away: gas), -1 (towards the player: brake) or 0.
+   * The two are unequal on purpose. Driving on is the normal case, so gas needs only a slight
+   * nudge, or any slow 2.5 degree lean while the gas is off. Brake needs a clear, sudden pull,
+   * because after a push the hand always relaxes backwards a few degrees.
+   * f keeps the state: {ref, rref, hold, low}. going = the gas is on. need = degrees for the gas.
+   */
+  function flick(f, lean, roll, dt, need, going) {
+    f.hold = Math.max(0, (f.hold || 0) - dt);
+    if (f.ref === undefined) { f.ref = f.low = lean; f.rref = roll; }
+    if (going) f.low = lean; else f.low = Math.min(f.low, lean);
+    // For a moment after a nudge the hand may spring back; that must not count as the opposite one.
+    if (f.hold > 0) { f.ref = lean; f.rref = roll; f.low = lean; return 0; }
+    const k = 1 - Math.exp(-dt / .3);
+    f.ref += (lean - f.ref) * k; f.rref += (roll - f.rref) * k;
+    const d = lean - f.ref, turning = .1 * Math.abs(roll - f.rref); // steering moves the lean a little too
+    const r = !going && (d > need + turning || lean - f.low > 2.5 + turning) ? 1 : d < -(BACK * need + 1.5 * turning) ? -1 : 0;
+    if (r) { f.hold = r > 0 ? .5 : .35; f.ref = f.low = lean; f.rref = roll; }
+    return r;
+  }
+
+  /**
+   * Tilt to steering. A calm hand is smoothed, a fast one is not: the quicker the phone turns, the less
+   * smoothing, and the movement is even looked a little ahead to make up for the delay of the sensor.
+   * t = {value, quick}: quick is 1 while a sudden swerve goes on and then fades; helpers must let it through.
+   */
+  function steer(t, roll, dt, o, zero) {
+    if (dt <= 0) return t.value;
+    const rate = (roll - (t.last === undefined ? roll : t.last)) / dt; t.last = roll;
+    t.speed = (t.speed || 0) + (clamp(rate, -400, 400) - (t.speed || 0)) * (1 - Math.exp(-dt / .025));
+    const fast = clamp((Math.abs(t.speed) - 10) / 24, 0, 1), aim = shape(roll + t.speed * .06 * fast * clamp((Math.abs(roll - zero) - 1) / 3, 0, 1), zero, o), tau = o.smooth * (1 - .92 * fast);
+    t.value += (aim - t.value) * (tau > .001 ? 1 - Math.exp(-dt / tau) : 1);
+    const away = Math.abs(roll - zero) > 4 && t.speed * (roll - zero) > 0;
+    if (away && Math.abs(t.speed) > 45) { t.quick = 1; t.keep = .9; } else if (t.quick > 0) { if (Math.abs(aim) < .3) t.keep -= dt; if (t.keep <= 0 || Math.abs(aim) < .06) t.quick = Math.max(0, t.quick - dt / .4); }
+    return t.value;
+  }
+
+  /**
+   * How far the steering may go beyond what the road itself needs, so that a sudden swerve starts at once
+   * but does not throw the car across the road. power 0..1 (setting): the sideways push it may reach.
+   */
+  function reach(c, power) {
+    const v = Math.max(8, Math.abs(c.v)), side = (c.turnIn ? 14 + 26 * power * power : 9 + 22 * power * power) * (1 + .5 * (c.bite || 0));
+    return Math.min(1, Math.atan(c.cfg.base * side / (v * v)) * 180 / Math.PI / (c.cfg.max * Math.max(.12, 1 / (1 + v * v / c.cfg.fade))));
+  }
+
+  /**
+   * A wheel that is held far over means: I want to turn here, now. The car then slows by itself as a driver would and turns in tightly,
+   * instead of running wide. A short swerve (under .15 s) is left alone. Call before the helpers, with the driver's own steering.
+   * c.bite: 0 = driving on, 1 = the tightest turn. Returns nothing; changes i.g and i.b when brakes is true.
+   */
+  function bite(c, i, dt, brakes) {
+    const a = Math.abs(i.s), same = Math.sign(i.s) === c.biteTo, want = a > .5 && Math.abs(c.v) > 2 ? clamp((a - .5) / .38, 0, 1) : 0;
+    if (want > 0 && same) c.biteFor = (c.biteFor || 0) + dt; else { c.biteFor = 0; c.biteTo = Math.sign(i.s); }
+    const aim = c.biteFor > .15 ? want : 0; c.bite = (c.bite || 0) + (aim - (c.bite || 0)) * (1 - Math.exp(-dt / (aim > (c.bite || 0) ? .09 : .12)));
+    if (!brakes || c.rev || c.bite < .05) return;
+    const over = Math.abs(c.v) - (30 - 21 * c.bite); if (over > 0) { const k = clamp(over / 2.5, 0, 1); i.g *= 1 - k; i.k = 0; i.b = Math.max(i.b, .9 * k); }
+  }
+
+  /**
+   * Hands that hold the phone straight mean straight on along this street: the car then keeps the place and the direction it has on the road.
+   * need: the steering that the road asks for here. It follows gentle bends only (most = sideways pull in m/s2); corners and
+   * crossings are the driver's. Any real turn of the wheel takes over at once. own: the driver's steering before all helpers.
+   */
+  function keep(c, i, need, most, own) {
+    const k = 1 - meant(own), v = Math.max(4, Math.abs(c.v)), m = Math.min(.5, Math.atan(c.cfg.base * most / (v * v)) * 180 / Math.PI / (c.cfg.max * Math.max(.12, 1 / (1 + v * v / c.cfg.fade))));
+    c.straight = Math.abs(need) < .05 && v > 7; i.s = i.s * (1 - k) + clamp(need, -m, m) * k;
+  }
+  /**
+   * Nobody holds a phone exactly level for minutes. On a straight road a small, calm and lasting tilt is no turn but the way the phone is
+   * held: "straight on" moves there by itself. Returns the new middle, degrees.
+   */
+  function middle(zero, roll, speed, straight, dt) { const d = roll - zero; return straight && Math.abs(d) < 6 && Math.abs(speed) < 9 ? clamp(zero + d * (1 - Math.exp(-dt / 3)), -25, 25) : zero; }
+
+  g.Sim = { keep, middle, bite, clamp, HALF, DEFAULTS, step, live, gear, track, make, rival, touch, field, order, watch, leash, assist, LEVELS, shape, pose, poseUp, flick, steer, meant, reach, TURBO, GRADES };
+})(typeof window === 'undefined' ? globalThis : window);
