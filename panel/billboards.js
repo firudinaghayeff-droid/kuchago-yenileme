@@ -164,9 +164,11 @@
    * The slow picture at a board: where the camera stands so that the car and the board are both in it. car, board: [x, y, z] with z
    * running south as on the screen; fx, fz: the way of the car there. Low beside the car, on the far side from the board.
    */
-  function frame(car, fx, fz, board, aspect, near = 1) {
-    const rx = -fz, rz = fx, side = (board[0] - car[0]) * rx + (board[2] - car[2]) * rz >= 0 ? 1 : -1, eye = [car[0] - fx * 6.2 - rx * side * 2.7 * near, car[1] + 1.5, car[2] - fz * 6.2 - rz * side * 2.7 * near], to = p => { const v = p.map((q, i) => q - eye[i]), l = Math.hypot(...v); return v.map(q => q / l); };
-    const a = to([car[0], car[1] + .7, car[2]]), b = to(board), look = a.map((q, i) => q + b[i]), l = Math.hypot(...look) || 1; for (let i = 0; i < 3; i++) look[i] /= l; const half = Math.acos(Math.max(-1, Math.min(1, a[0] * look[0] + a[1] * look[1] + a[2] * look[2]))), size = 5.2 / Math.max(6, Math.hypot(...board.map((q, i) => q - eye[i]))) + .12;
+  function frame(car, fx, fz, board, aspect, near = 1, roof = 1.4, long = 2.3) {
+    // a bus, a truck or a van would hide the board: then the eye stands behind it and looks over its roof
+    const tall = roof > 1.6, D = Math.hypot(board[0] - car[0], board[2] - car[2]) || 1, back = tall ? long + 5.5 : 6.2, aside = tall ? 1.6 : 2.7, t = (back + long) / (back + D), high = tall ? Math.max(roof + 1, (roof + .55 - (board[1] - car[1]) * t) / Math.max(.2, 1 - t)) : 1.5, top = tall ? roof * .75 : .7;
+    const rx = -fz, rz = fx, side = (board[0] - car[0]) * rx + (board[2] - car[2]) * rz >= 0 ? 1 : -1, eye = [car[0] - fx * back - rx * side * aside * near, car[1] + Math.min(high, 9), car[2] - fz * back - rz * side * aside * near], to = p => { const v = p.map((q, i) => q - eye[i]), l = Math.hypot(...v); return v.map(q => q / l); };
+    const a = to([car[0], car[1] + top, car[2]]), b = to(board), look = a.map((q, i) => q + b[i]), l = Math.hypot(...look) || 1; for (let i = 0; i < 3; i++) look[i] /= l; const half = Math.acos(Math.max(-1, Math.min(1, a[0] * look[0] + a[1] * look[1] + a[2] * look[2]))), size = 5.2 / Math.max(6, Math.hypot(...board.map((q, i) => q - eye[i]))) + .12;
     const wide = half + size, fov = 2 * Math.atan(Math.tan(Math.min(1.15, wide)) / Math.max(1, aspect)) * 180 / Math.PI; return { eye, at: eye.map((q, i) => q + look[i] * 20), fov: Math.max(40, Math.min(74, fov)), side };
   }
   /**
