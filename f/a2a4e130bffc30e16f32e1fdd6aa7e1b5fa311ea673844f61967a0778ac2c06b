@@ -1,0 +1,1005 @@
+'use strict';
+{
+  const $ = id => document.getElementById(id), { clamp, HALF } = Sim;
+  const KEY = 'drive-junior-2', FULL_GRASS = HALF + 0.7;
+  let saved = {};
+  try {
+    saved = JSON.parse(localStorage.getItem(KEY));
+    if (!saved) { saved = JSON.parse(localStorage.getItem('drive-junior-1')) || {}; delete saved.limit; } // the old limits were for the slower cars
+  } catch { saved = {}; }
+  const o = Object.assign({}, Sim.DEFAULTS, saved);
+  if (saved.help === .35 && !saved.v3) o.help = .5; // seven exits a lap were too many
+  if (!saved.v4) o.pitch = Sim.DEFAULTS.pitch; // older saves needed far too much lean
+  o.v3 = o.v4 = true;
+  if (!saved.v5) o.pitch = Sim.DEFAULTS.pitch; // now degrees of a quick nudge, not of holding
+  if (!saved.v6) o.pitch = Sim.DEFAULTS.pitch;
+  if (!saved.v7) o.pace = 1; // now the speed of the whole field
+  if (!saved.v8 && saved.limit === 180) o.limit = 260; // 180 made every straight end at the same speed
+  if (!saved.v9) o.auto = true; // the car drives by itself, only stopping needs a movement
+  if (o.tv === undefined) o.tv = 1.3; // on the TV the hands turn less than they think: full lock comes earlier
+  if (!saved.v10) { for (const [k, old] of [['full', 30], ['dead', 2.5], ['curve', 1.35], ['smooth', .07]]) if (Math.abs(o[k] - old) < .001) o[k] = Sim.DEFAULTS[k]; } // quicker answer to a calm turn
+  if (!saved.v11 && saved.who !== undefined) Object.assign(o, [{ limit: 100, help: .8, swerve: .4, pace: .9 }, { limit: 150, help: .5, pace: 1 }, { limit: 220, pace: .97 }][saved.who]); // child, teenager and pro drove almost equally fast
+  o.v11 = o.v5 = o.v6 = o.v7 = o.v8 = o.v9 = o.v10 = true;
+  const keep = () => { try { localStorage.setItem(KEY, JSON.stringify(o)); } catch { /* private mode */ } };
+
+  let geo, track, me, cars = [], level, place = 0, shout = 3, scene, camera, renderer, sun, models = [];
+  let look, zoo = null, weather, kind = 'race', free = null, raceRoot, hemi, camH = 0; // race | free
+  let role = 'solo';      // solo | screen | wheel
+  let mode = 'home';      // home | count | drive | pause | result
+  let count = 0, clock = 0;
+  const VIEWS = ['Arxadan', 'Yaxından', 'Salon', 'Kapot']; let cockpit = null; // the picture: behind, close, inside with the hands, over the bonnet
+  const nextView = () => { o.view = ((o.view || 0) + 1) % 4; keep(); say(VIEWS[o.view], 900, true); };
+  const input = { s: 0, g: 0, b: 0, r: false, h: false, t: false };
+  const turbo = { left: 0, charge: 1, was: false, used: 0 };
+  const stage = $('stage'), turned = matchMedia('(orientation:portrait) and (pointer:coarse)'); // then CSS lays the picture on its side
+  const touch = { wheel: 0, gas: false, brake: false, turbo: false, tap: 0 };
+  const keys = {};
+
+  // ---------- tilt: roll steers ----------
+  const tilt = { on: false, roll: 0, lean: 45, zero: 0, rest: 45, seen: 0, value: 0, go: 0, kick: 0, stand: 0, f: {}, a: {}, set: null, angle: null };
+  const angle = () => (screen.orientation ? screen.orientation.angle : window.orientation || 0) + (turned.matches ? 90 : 0);
+  const seenEvents = { orient: 0, empty: 0, motion: 0 };
+  function feed(p) {
+    const now = performance.now(), dt = Math.min(.1, (now - (tilt.seen || now)) / 1000), a = angle();
+    tilt.seen = now;
+    if (tilt.angle !== null && tilt.angle !== a) center(); // the screen turned over
+    tilt.angle = a; tilt.roll = p.roll; tilt.lean = p.lean;
+    if (tilt.set) tilt.set.push(p);
+    Sim.steer(tilt, p.roll, dt, role === 'wheel' ? { ...o, full: o.full / o.tv } : o, tilt.zero);
+    tilt.go = mode === 'drive' || mode === 'wheel' ? 1 : 0; // leaning the phone forward or back does nothing: gas and brake are buttons
+    if (!tilt.on) sensorCame();
+  }
+  let orientAt = -1e9;
+  const grav = [0, 0, 0];
+  function onOrient(e) {
+    if (e.beta == null || e.gamma == null) { seenEvents.empty++; return; }
+    seenEvents.orient++; orientAt = performance.now();
+    feed(Sim.pose(e.beta, e.gamma, angle()));
+  }
+  /** Second source: some phones send motion but no orientation. At rest it points straight up. */
+  function onMotion(e) {
+    const g = e.accelerationIncludingGravity;
+    if (!g || g.x == null) return;
+    seenEvents.motion++;
+    [g.x, g.y, g.z].forEach((v, i) => { grav[i] += (v - grav[i]) * (seenEvents.motion === 1 ? 1 : .2); });
+    const l = Math.hypot(...grav);
+    if (l > 3 && performance.now() - orientAt > 700) feed(Sim.poseUp(grav[0] / l, grav[1] / l, grav[2] / l, angle()));
+  }
+  /** The first real reading, whenever it arrives, even in the middle of a drive. */
+  function sensorCame() {
+    tilt.on = true;
+    $('sense').textContent = 'Əyilmə sensoru işləyir'; $('sense').className = 'ok'; $('level').hidden = false;
+    if (role !== 'screen' && mode !== 'home' && mode !== 'ready') { stage.classList.add('tilt'); center(); tilt.go = 0; say('Əymək işləyir!', 1200); }
+  }
+  /** Takes the way the phone is held now as "straight, no gas". Uses the last moments, when the hands are still. */
+  function centerDone() {
+    const s = (tilt.set || []).slice(-20); tilt.set = null;
+    if (!s.length) return;
+    tilt.zero = clamp(s.reduce((a, p) => a + p.roll, 0) / s.length, -20, 20);
+    tilt.rest = clamp(s.reduce((a, p) => a + p.lean, 0) / s.length, 5, 65);
+    tilt.value = 0;
+  }
+  function center() { tilt.set = []; setTimeout(centerDone, 500); }
+  const heard = async ms => { const t = performance.now(); while (performance.now() - t < ms) { if (tilt.seen > t) return true; await new Promise(r => setTimeout(r, 50)); } return false; };
+  let listening = false, perm, permState = '?';
+  function listen() {
+    if (listening) return;
+    listening = true;
+    addEventListener('deviceorientation', onOrient); addEventListener('devicemotion', onMotion);
+  }
+  const wait = ms => new Promise(r => setTimeout(r, ms, null));
+  const permReady = window.claude && claude.use ? claude.use('permissions').then(p => perm = p, () => null) : Promise.resolve(null);
+  async function readState() { try { permState = perm && perm.state ? String(await perm.state('motion')) : 'none'; } catch { permState = 'error'; } return permState; }
+  // Allowing reloads the page. If that has just happened, or it was allowed earlier, listen at once.
+  let asked = false;
+  try { asked = sessionStorage.getItem('dj-asked') === '1'; } catch { /* no storage */ }
+  permReady.then(readState).then(async st => {
+    if (!navigator.maxTouchPoints) { $('sense').textContent = 'Kompüterdə: ox düymələri sürür, boşluq düyməsi Turbo'; return; }
+    if (st === 'granted' || asked) { listen(); await heard(1500); }
+    if (tilt.on) return;
+    if (st === 'unavailable') { $('sense').textContent = 'Claude tətbiqində əymə bağlıdır, barmaqla sürmək olar'; return; }
+    $('sense').textContent = asked ? 'Sensor hələ cavab vermir' : 'Əyərək sürmək üçün sensora icazə lazımdır';
+    $('allow').hidden = false;
+  });
+  const hint = 'Sensordan siqnal gəlmir. Chrome-da ünvanın solundakı işarəyə bas: İcazələr → Hərəkət sensorları → İcazə ver. Sonra səhifəni yenilə.';
+  /** Call from a tap. Resolves to whether tilt works. */
+  async function startTilt() {
+    if (tilt.on) return true;
+    if (!navigator.maxTouchPoints) return false;
+    const ios = [window.DeviceOrientationEvent, window.DeviceMotionEvent].filter(E => E && E.requestPermission).map(E => E.requestPermission().catch(() => 'denied'));
+    if (ios.length) await Promise.all(ios);
+    if (permState === 'unavailable') return false;
+    if (!perm) await Promise.race([permReady, wait(2000)]);
+    if (perm && perm.request && permState !== 'granted') {
+      try { sessionStorage.setItem('dj-asked', '1'); } catch { /* no storage */ }
+      try { await perm.request(['motion']); } catch { /* refused: the event test decides */ }
+      await readState();
+    }
+    listen();
+    const ok = await heard(1500);
+    if (!ok) { $('sense').textContent = permState === 'unavailable' ? 'Burada əymə bağlıdır, barmaqla sürmək olar' : hint; $('allow').hidden = permState === 'unavailable'; }
+    diag();
+    return ok;
+  }
+  /** Leaves a note Claude can read, to see why tilt does or does not work on this phone. */
+  function diag() {
+    dbReady.then(d => d && d.doc('runs/diag-' + Date.now().toString(36)).set({
+      type: 'diag', at: Date.now(), tilt: tilt.on, state: permState, asked, events: { ...seenEvents }, angle: angle(), turned: turned.matches, roll: Math.round(tilt.roll), lean: Math.round(tilt.lean),
+      api: [!!window.DeviceOrientationEvent, !!window.DeviceMotionEvent, !!perm], agent: navigator.userAgent.slice(0, 200),
+    })).catch(() => {});
+  }
+  $('allow').onclick = async () => { $('sense').textContent = 'Yoxlanır…'; await startTilt(); if (tilt.on) $('allow').hidden = true; };
+  const tilting = () => tilt.on && performance.now() - tilt.seen < 500;
+
+  // ---------- controls ----------
+  function drag(el, move, end) {
+    let id = null, x0 = 0;
+    const at = e => turned.matches ? e.clientY : e.clientX; // the picture's own left-right
+    el.addEventListener('pointerdown', e => { if (id !== null) return; id = e.pointerId; x0 = at(e); el.setPointerCapture(id); move(0, el); e.preventDefault(); });
+    el.addEventListener('pointermove', e => { if (e.pointerId === id) move(at(e) - x0, el); });
+    for (const t of ['pointerup', 'pointercancel', 'lostpointercapture']) el.addEventListener(t, e => { if (e.pointerId === id) { id = null; end(); } });
+  }
+  let wheelRaw = 0;
+  drag($('wheel'), (dx, el) => { wheelRaw = clamp(dx / (el.clientWidth * .55), -1, 1); }, () => { wheelRaw = 0; });
+  for (const k of ['gas', 'brake']) drag($(k), () => { touch[k] = true; $(k).classList.add('on'); }, () => { touch[k] = false; $(k).classList.remove('on'); });
+  // A quick tap can start and end between two frames, so it counts for a little longer.
+  drag($('turbo'), () => { touch.turbo = true; touch.tap = performance.now() + 180; }, () => { touch.turbo = false; });
+  const pedal = { on: false, back: false, t: 0, label: '', shown: false };
+  addEventListener('keydown', e => {
+    if (e.target.tagName === 'INPUT') return;
+    keys[e.code] = true;
+    if (e.code.startsWith('Arrow') && mode !== 'home') e.preventDefault();
+    if (e.code === 'KeyC' && mode !== 'home') nextView();
+  });
+  addEventListener('keyup', e => { keys[e.code] = false; });
+  addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
+
+  const toward = (v, t, d) => Math.abs(t - v) <= d ? t : v + Math.sign(t - v) * d;
+  /** Reads this device's own controls. */
+  function local(dt) {
+    const kx = (keys.ArrowRight || keys.KeyD ? 1 : 0) - (keys.ArrowLeft || keys.KeyA ? 1 : 0);
+    const down = keys.ArrowDown || keys.KeyS, up = keys.ArrowUp || keys.KeyW;
+    const raw = Math.sign(wheelRaw) * Math.pow(Math.abs(wheelRaw), o.curve) * (o.inv ? -1 : 1);
+    touch.wheel = kx ? toward(touch.wheel, kx, 3 * dt) : touch.wheel + (raw - touch.wheel) * (1 - Math.exp(-dt / Math.max(.02, o.smooth)));
+    const v = role === 'wheel' ? farKmh / 3.6 : me ? me.v : 0;
+    // the brake button: hold to stop; keep holding, or press it while standing, to drive back; let go to drive on
+    if (touch.brake) { pedal.t = Math.abs(v) < .8 ? pedal.t + dt : 0; if (!pedal.on) { pedal.on = true; pedal.back = Math.abs(v) < 1.5; } else if (pedal.t > .3) pedal.back = true; } else pedal.on = pedal.back = false;
+    const back = pedal.on && pedal.back, label = back || pedal.on === false && Math.abs(v) < 1.5 && (mode === 'drive' || mode === 'wheel' && other('screen')) ? 'Geri' : 'Əyləc'; if (pedal.label !== label) { pedal.label = label; $('brake').textContent = label; } if (pedal.shown !== back) { pedal.shown = back; $('brake').classList.toggle('back', back); }
+    const useTilt = tilting() && !kx && !up && !down;
+    input.t = !!(touch.turbo || performance.now() < touch.tap || keys.Space || keys.ShiftLeft);
+    if (useTilt) {
+      input.s = tilt.value; input.q = tilt.quick || 0;
+      const go = o.auto || touch.gas; input.r = false;
+      input.g = toward(input.g, go ? 1 : 0, (go ? 6 : 9) * dt); input.k = 0; input.b = toward(input.b, 0, 10 * dt);
+      if (back) { input.r = true; input.g = .9; input.b = input.k = 0; } else if (pedal.on) { input.r = false; input.g = input.k = 0; input.b = 1; }
+      return 'tilt';
+    }
+    input.q = Math.abs(raw) > .3 && Math.abs(raw - touch.wheel) > .25 || kx ? 1 : Math.max(0, (input.q || 0) - dt * 2); input.s = touch.wheel; input.k = 0;
+    if (back) { input.r = true; input.g = .9; input.b = 0; return 'touch'; }
+    const stop = touch.brake || (down && v > .5);
+    input.r = !!(down && v <= .5);
+    const go = !stop && (touch.gas || up || (down && input.r) || (o.auto && !down));
+    input.g = toward(input.g, go ? 1 : 0, (go ? 3 : 7) * dt);
+    input.b = toward(input.b, stop ? 1 : 0, 6 * dt);
+    return kx || up || down ? 'keys' : 'touch';
+  }
+
+  // ---------- two devices ----------
+  let room = null, sent = 0, peer = null, farKmh = 0, rtt = null, lastAck = 0, farMode = '';
+  const pings = new Map(), rtts = []; let heardN = -1, heardAt = -1e9, wheel1 = 0, wheelT = 0, wheelV = 0, looks = 0, looked = null, pressed = false;
+  const other = want => room ? room.peers().filter(p => p.isMe && !p.sameTab && p.presence.role === want).sort((a, b) => b.updatedAt - a.updatedAt)[0] : null;
+  async function getRoom() {
+    if (room) return room;
+    room = window.claude && claude.use ? await Promise.race([claude.use('room'), new Promise(r => setTimeout(r, 8000, null))]) : null;
+    return room;
+  }
+  const num = (v, a, b) => typeof v === 'number' && isFinite(v) ? clamp(v, a, b) : 0;
+  /** Screen: input from the phone, with the same safety rule as the TV game. */
+  function remote(dt) {
+    const p = peer = other('wheel'), t = performance.now();
+    if (p && p.presence.n !== heardN) { const s = num(p.presence.s, -1, 1), d = Math.max(8, t - wheelT); heardN = p.presence.n; heardAt = t; if (d < 200) { wheelV += ((s - wheel1) / d * 1000 - wheelV) * (1 - Math.exp(-d / 45)); } else wheelV = 0; wheel1 = s; wheelT = t; } // counted with this device's own clock: the clock of a TV is often wrong
+    const age = p ? t - heardAt : 1e9;
+    if (age < 450) {
+      const q = p.presence;
+      // The way over the air and the screen of the TV take time. While the wheel is clearly moving, the car already goes where it will be in a moment.
+      const ahead = Math.abs(wheelV) > .5 ? clamp(wheelV * Math.min(.13, .05 + (rtt || 40) / 2000 + pace / 1000), -.28, .28) * clamp((Math.abs(wheelV) - .5) / .8, 0, 1) : 0;
+      input.s += (clamp(wheel1 + ahead, -1, 1) - input.s) * (1 - Math.exp(-dt / (q.q > .5 ? .012 : .028)));
+      input.g = toward(input.g, num(q.g, 0, 1), 8 * dt); input.b = toward(input.b, num(q.b, 0, 1), 8 * dt); input.r = q.r === true; input.t = q.t === true; input.k = q.k === 1 ? 1 : 0; input.q = num(q.q, 0, 1);
+      if (typeof q.w === 'number' && q.w !== o.who) setWho(q.w); // the driver is the one who holds the phone
+      if (typeof q.pa === 'string' && /^[01][01][012][01][01]?$/.test(q.pa) && q.pa !== parentCode()) setParents({ boards: q.pa[0] === '1', sponsors: q.pa[1] === '1', slow: ['on', 'rare', 'off'][+q.pa[2]], counting: q.pa[3] === '1', share: q.pa[4] === '1' });
+      if (typeof q.rtt === 'number') rtt = num(q.rtt, 0, 5000);
+      lastAck = num(q.n, 0, 1e9);
+      const c = num(q.c, 0, 1e9); if (looked === null) looked = c; else if (c !== looked) { looked = c; nextView(); } // the camera button of the phone
+      if (input.t && !pressed && mode === 'result') $('again').click(); pressed = input.t; // Turbo starts the next race
+    } else {
+      input.g = 0; input.t = false;
+      if (age > 1200) { input.b = toward(input.b, .5, 2 * dt); input.s = toward(input.s, 0, 1.5 * dt); }
+    }
+    return age;
+  }
+  // ---------- the phone is also the remote control of the TV: it orders, the TV obeys ----------
+  const command = { n: 0, c: '' }, order = c => { command.n++; command.c = c; }; let orderN = 0, tellAt = 0;
+  function obey(c) {
+    if (c === 'free' || /^race[0-3]$/.test(c)) { if (mode === 'ready') return; if (c !== 'free') { o.level = +c[4]; keep(); levels(); } if (mode !== 'home') leave(); $(c === 'free' ? 'beScreen' : 'beScreen2').click(); }
+    else if (c.startsWith('real:')) { if (mode === 'ready') return; try { const [lat, lon, name, race, lv, land] = JSON.parse(c.slice(5)); if (!isFinite(lat) || !isFinite(lon)) return; spotNow = { lat, lon, name: String(name).slice(0, 80), race: race === 1, country: /^[A-Z]{2}$/.test(land) ? land : '*' }; if (lv >= 0 && lv < 4) { o.level = Math.floor(lv); keep(); levels(); } } catch { return; } if (mode !== 'home') leave(); screenGo('real'); }
+    else if (c === 'garage') { if (mode === 'home' && geo && !garageOn) openGarage('home'); }
+    else if (/^car(L|R|Go)$/.test(c)) { if (garageOn && !$(c).disabled && !$(c).hidden) $(c).click(); }
+    else if (c === 'carDone') { if (garageOn) $('closeGarage').click(); }
+    else if (c === 'pause') { if (mode === 'drive' || mode === 'count') $('menu').click(); }
+    else if (c === 'resume') { if (mode === 'pause') resume(); }
+    else if (c === 'road') { if (mode === 'pause') $('back').click(); }
+    else if (c === 'again') { if (mode === 'result') start(); }
+    else if (c === 'home' && mode !== 'home') leave();
+  }
+  /** Screen, in every mode: carries out what the phone orders, and says where the game is just now. */
+  function listenRemote(now) {
+    if (!room || !window.DriveTV && role !== 'screen') return;
+    const p = other('wheel'); if (p && p.presence.cn !== orderN) { orderN = p.presence.cn; if (typeof p.presence.cd === 'string') obey(p.presence.cd); }
+    if (role !== 'screen' && now - tellAt > 150) { tellAt = now; room.presence({ role: 'screen', st: garageOn ? 'garage' : 'home', lv: o.level, kmh: 0, gear: 'D1', ack: 0, charge: 1, boost: 0 }).catch(() => {}); }
+  }
+  let sheetNow = '', lamps = -1;
+  /** Phone: the wheel while the TV drives, otherwise the buttons that fit what the TV shows. */
+  function remoteSheet(st, lv) {
+    const at = { home: 'home', pause: 'pause', result: 'result', garage: 'garage' }[st] || ''; if (at === sheetNow) return; sheetNow = at; $('remote').hidden = !at; $('pad').hidden = $('menu').hidden = $('view4').hidden = !!at;
+    for (const d of $('remote').querySelectorAll('[data-at]')) d.hidden = d.dataset.at !== at; if (at === 'home') { if (typeof lv === 'number') o.level = lv; remoteLevels(); }
+  }
+  const remoteLevels = () => choices('remLv', Sim.LEVELS.map((l, i) => [i, `${l.name}\n${l.cars} maşın`]), v => { o.level = v; keep(); levels(); }, v => v === o.level);
+  for (const b of $('remote').querySelectorAll('[data-do]')) b.onclick = () => { const c = b.dataset.do; if (navigator.vibrate) navigator.vibrate(20); if (c === 'alone') leave(); else if (c === 'real') openPlaces(); else order(c === 'race' ? 'race' + o.level : c); };
+  let sendAt = 0;
+  function wheelTick(now, dt) {
+    local(dt);
+    if (room && now - sendAt > (window.Native ? 14 : 33)) { // in the app every picture, over the internet a third of that
+      sendAt = now; sent++;
+      pings.set(sent, now); pings.delete(sent - 90);
+      room.presence({ role: 'wheel', s: +input.s.toFixed(3), g: +input.g.toFixed(2), b: +input.b.toFixed(2), r: input.r, t: input.t, k: input.k, q: +(input.q || 0).toFixed(1), n: sent, c: looks, cn: command.n, cd: command.c, w: o.who, pa: parentCode(), rtt }).catch(() => {});
+    }
+    const p = other('screen');
+    if (p) {
+      const q = p.presence, t = pings.get(q.ack);
+      if (t !== undefined) { rtts.push(now - t); if (rtts.length > 40) rtts.shift(); rtt = Math.round(rtts.slice().sort((a, b) => a - b)[rtts.length >> 1]); pings.delete(q.ack); }
+      farKmh = num(q.kmh, 0, 500); turbo.charge = num(q.charge, 0, 1); turbo.left = num(q.boost, 0, 9);
+      $('kmh').textContent = Math.round(farKmh); $('gear').textContent = String(q.gear || '').slice(0, 3);
+      if (q.st !== farMode) { if (q.st === 'count') { tilt.set = []; tilt.go = 0; } else if (farMode === 'count' && tilt.set) { centerDone(); if (tilt.go < 0) tilt.go = 0; } farMode = q.st; } remoteSheet(q.st, q.lv); // the way the phone is held while the TV counts down is straight ahead
+      $('big').textContent = farMode === 'count' ? 'Telefonu düz tut' : farMode === 'ready' || farMode === 'wait' ? 'TV hazırlanır…' : '';
+      { const k = Math.min(9, Math.round(farKmh / 24)); if (k !== lamps) { lamps = k; [...$('lamps').children].forEach((e, i) => e.setAttribute('fill', i < k ? i < 4 ? '#3fe08a' : i < 7 ? '#ffc93c' : '#ff5a4f' : '#22384d')); } }
+    } else { remoteSheet(''); $('big').textContent = room ? 'TV-ni gözləyirəm…' : ''; }
+  }
+
+  // ---------- measuring ----------
+  let m;
+  const fresh = () => ({ t: 0, grass: 0, exits: 0, on: false, turns: 0, dir: 0, ext: 0, off: 0, top: 0, dist: 0, stops: 0, frames: [], tilt: 0, lean: 0, leanSum: 0, flicks: [0, 0], trace: [], full: 0, brake: 0, turbos: 0, laps: [], drops: 0, passes: 0, lostPlaces: 0, falling: 0, touch: 0, resets: 0, method: {}, gone: 0, stalls: [] });
+  function measure(dt, method, age) {
+    const g = Math.abs(me.off) > FULL_GRASS, s = input.s;
+    m.t += dt; m.dist += Math.abs(me.v) * dt; m.off += Math.abs(me.off) * dt; m.top = Math.max(m.top, Math.abs(me.v) * 3.6);
+    if (g) { m.grass += dt; if (!m.on) m.exits++; }
+    m.on = g;
+    // A correction is a change of steering direction bigger than 12% of the travel.
+    if (m.dir >= 0 && s < m.ext - .12) { if (m.dir) m.turns++; m.dir = -1; m.ext = s; } else if (m.dir <= 0 && s > m.ext + .12) { if (m.dir) m.turns++; m.dir = 1; m.ext = s; }
+    else m.ext = m.dir > 0 ? Math.max(m.ext, s) : m.dir < 0 ? Math.min(m.ext, s) : m.ext;
+    if (tilt.on) { m.tilt = Math.max(m.tilt, Math.abs(tilt.roll - tilt.zero)); m.lean = Math.max(m.lean, Math.abs(tilt.lean - tilt.rest)); }
+    if (method === 'tilt') { m.leanSum += Math.abs(tilt.lean - tilt.rest) * dt; if (m.trace.length < 300 && m.t * 10 >= m.trace.length / 2) m.trace.push(Math.round(tilt.lean), tilt.go); }
+    if (input.g > .9) m.full += dt; if (input.b > .3) m.brake += dt;
+    m.method[method] = (m.method[method] || 0) + dt;
+    if (age > 450) m.gone += dt;
+  }
+  let run = null, db = null, writing = Promise.resolve(), runs = [];
+  const dbReady = window.claude && claude.use ? claude.use('db').then(d => { db = d; return d; }, () => null) : Promise.resolve(null);
+  function store() {
+    const r = JSON.parse(JSON.stringify(run));
+    writing = writing.then(async () => {
+      const d = db || await Promise.race([dbReady, new Promise(x => setTimeout(x, 6000, null))]);
+      if (!d) throw 0;
+      await d.doc('runs/' + r.id).set(r);
+      $('saved').textContent = 'Yazıldı. Söhbətdə “ölçmələrə bax” yaz, mən oxuyub ayarı təklif edim.';
+    }).catch(() => { $('saved').textContent = 'Ölçmə bu cihazda göstərilir, amma yadda saxlanmadı. Rəqəmləri söhbətdə mənə yaz.'; });
+  }
+  const pad = n => String(n).padStart(2, '0'), time = s => Math.floor(s / 60) + ':' + pad(Math.floor(s % 60)) + '.' + Math.floor(s * 10 % 10);
+  /** Saves what was driven. whole = a complete lap; otherwise the drive was left early. */
+  function record(whole) {
+    const f = m.frames.slice().sort((a, b) => b - a), avg = f.reduce((a, b) => a + b, 0) / (f.length || 1), low = f[Math.floor(f.length * .01)] || avg;
+    const list = Sim.order(cars), won = list[0] === me; place = list.indexOf(me) + 1;
+    const main = Object.entries(m.method).sort((a, b) => b[1] - a[1])[0][0], round = (v, d = 1) => +v.toFixed(d);
+    run = {
+      id: Date.now().toString(36), at: Date.now(), role, whole, share: round(m.dist / track.length, 2), control: role === 'screen' ? 'phone' : main, car: me.cfg.id, lap: round(m.laps.length ? Math.min(...m.laps) : m.t), total: round(m.t), laps: m.laps.map(x => round(x)), level: level.id, place, field: cars.length, drops: m.drops, passes: m.passes, lostPlaces: m.lostPlaces, touching: round(m.touch), first: won, avgKmh: round(m.dist / m.t * 3.6), topKmh: round(m.top),
+      grassSec: round(m.grass), exits: m.exits, meanOffset: round(m.off / m.t), corrections: m.turns, correctionsPerMin: round(m.turns / m.t * 60), maxTilt: round(m.tilt), maxLean: round(m.lean), meanLean: round(m.leanSum / m.t), flicks: m.flicks, trace: m.trace.join(' '), restLean: tilt.on ? round(tilt.rest) : null, fullGasSec: round(m.full), brakeSec: round(m.brake), turbos: m.turbos, resets: m.resets,
+      fps: round(1000 / avg), fpsLow: round(1000 / low), delay: role === 'screen' ? rtt : null, signalLost: round(m.gone), stalls: m.stalls, slowest: Math.round(f[0] || 0), lines: LINES[lines], quality, view: stage.clientWidth + 'x' + stage.clientHeight,
+      settings: { full: o.full, dead: o.dead, curve: o.curve, smooth: o.smooth, pitch: o.pitch, help: o.help, swerve: o.swerve, limit: o.limit, auto: o.auto, inv: o.inv, pace: o.pace }, feel: null, speed: null, child: null,
+    };
+    runs.unshift(run); listRuns();
+    return won;
+  }
+  const MEDAL = ['', 'Qızıl medal', 'Gümüş medal', 'Bürünc medal'];
+  function finish() {
+    mode = 'result';
+    record(true); judge();
+    $('rt').textContent = place + '-ci yer'.replace('ci', { 1: 'ci', 2: 'ci', 3: 'cü', 4: 'cü', 5: 'ci', 6: 'cı', 7: 'ci', 8: 'ci', 9: 'cu', 10: 'cu', 11: 'ci', 12: 'ci' }[place]) + (MEDAL[place] ? '. ' + MEDAL[place] + '!' : '');
+    $('rs').textContent = MEDAL[place] ? 'Əla yarışdın!' : 'Yaxşı mübarizə apardın. Bir də cəhd et!';
+    $('rt').className = 'p' + place;
+    $('stand').replaceChildren(...Sim.order(cars).map((c, i) => {
+      const li = document.createElement('li'), dot = document.createElement('i'), n = document.createElement('span'), k = document.createElement('small'), g = document.createElement('b');
+      dot.style.background = '#' + c.color.toString(16).padStart(6, '0'); n.textContent = `${i + 1}. ${c.name}`; k.textContent = c.cfg.name;
+      g.textContent = c.done ? time(c.done) : Math.max(1, Math.round((me.pos - c.pos) * track.spacing)) + ' m geridə';
+      if (c === me) li.className = 'me';
+      li.append(dot, n, k, g); return li;
+    }));
+    const cells = [[time(Math.min(...m.laps)), 'ən yaxşı dövrə'], [run.avgKmh, 'orta km/saat'], [run.topKmh, 'ən yüksək sürət'], [m.passes, 'dəfə ötdün'], [m.lostPlaces, 'dəfə səni ötdülər'], role === 'screen' ? [rtt == null ? '?' : rtt + ' ms', 'gediş-gəliş gecikmə'] : [run.fps, 'kadr / saniyə']];
+    $('rn').replaceChildren(...cells.map(([b, t]) => { const d = document.createElement('div'), x = document.createElement('b'), y = document.createElement('span'); x.textContent = b; y.textContent = t; d.append(x, y); return d; }));
+    for (const id of ['f1', 'f2', 'f3']) for (const b of $(id).children) b.setAttribute('aria-pressed', false);
+    $('rn').className = 'nums'; $('saved').textContent = 'Yazılır…'; sponsor('*');
+    show('result'); $('result').scrollTop = 0; store();
+  }
+  let credit = null, creditAt = 0;
+  /** A small, still and marked picture under the result. It cannot be touched and stands apart from the buttons. */
+  function sponsor(country) {
+    credit = null; try { credit = Ads.result(country); } catch { /* without it */ } $('credit').hidden = !credit; if (!credit) return; const paid = credit.kind === 'paid'; $('creditPic').replaceChildren(credit.canvas); credit.canvas.setAttribute('role', 'img'); credit.canvas.setAttribute('aria-label', credit.text); $('creditMark').textContent = paid ? 'REKLAM' : credit.kind === 'sample' ? 'NÜMUNƏ' : 'OYUNUN ÖZ LÖVHƏSİ'; $('creditText').textContent = paid ? 'Yarışın sponsoru: ' + credit.sponsor : credit.kind === 'sample' ? 'Burada yarışın sponsoru görünə bilər. Bu ad uydurmadır.' : 'Burada yarışın sponsoru görünə bilər.';
+  }
+  /** Counts the picture under the result while it is really on the screen. */
+  function creditSeen(dt) { if (!credit || $('result').hidden) return; const r = credit.canvas.getBoundingClientRect(), s = $('result').getBoundingClientRect(), h = Math.min(r.bottom, s.bottom, innerHeight) - Math.max(r.top, s.top, 0), k = Math.max(0, h / (r.height || 1)), q = devicePixelRatio || 1; Ads.analytics.on = parents.counting; Ads.analytics.observe(credit.place, { distance: 0, facing: 1, inside: k, open: 1, pixels: r.width * r.height * k * q * q }, dt); }
+  /** The end of a race through real streets. */
+  function finishReal(r) {
+    mode = 'result'; judge(); const p = r.place; $('rt').textContent = p + '-' + { 1: 'ci', 2: 'ci', 3: 'cü', 4: 'cü', 5: 'ci', 6: 'cı', 7: 'ci', 8: 'ci' }[p] + ' yer' + (MEDAL[p] ? '. ' + MEDAL[p] + '!' : ''); $('rs').textContent = `${spotNow.name}. Mükafat: ${free.dollars(r.prize)}`; $('rt').className = 'p' + p; if (p <= 3) fanfare(p === 1);
+    $('stand').replaceChildren(...r.list.map((c, i) => { const li = document.createElement('li'), dot = document.createElement('i'), n = document.createElement('span'), k = document.createElement('small'), g = document.createElement('b'); dot.style.background = '#' + c.color.toString(16).padStart(6, '0'); n.textContent = `${i + 1}. ${c.name}`; k.textContent = c.car; g.textContent = c.done ? time(c.done) : Math.max(1, Math.round(r.list.find(q => q.me).run - c.run)) + ' m geridə'; if (c.me) li.className = 'me'; li.append(dot, n, k, g); return li; }));
+    $('rn').replaceChildren(...[[time(r.lap), 'ən yaxşı dövrə'], [r.avg, 'orta km/saat'], [r.top, 'ən yüksək sürət'], [r.passes, 'dəfə ötdün']].map(([b, t]) => { const d = document.createElement('div'), x = document.createElement('b'), y = document.createElement('span'); x.textContent = b; y.textContent = t; d.append(x, y); return d; })); $('rn').className = 'nums four'; $('saved').textContent = ''; sponsor(real && real.place.country); show('result'); $('result').scrollTop = 0;
+  }
+  function listRuns() {
+    $('runs').replaceChildren(...(runs.length ? runs.slice(0, 8) : [null]).map(r => {
+      const li = document.createElement('li');
+      if (!r) { li.textContent = 'Hələ ölçmə yoxdur. Bir dövrə sür.'; return li; }
+      for (const t of [new Date(r.at).toLocaleTimeString('az', { hour: '2-digit', minute: '2-digit' }), time(r.lap) + (r.whole === false ? ' (yarımçıq)' : ''), 'maks. ' + Math.round(r.topKmh || 0), r.fps + ' FPS']) { const s = document.createElement('span'); s.textContent = t; li.append(s); }
+      return li;
+    }));
+  }
+  dbReady.then(async d => {
+    if (!d) return;
+    const s = await d.collection('runs').orderBy('at', 'desc').limit(8).get();
+    const old = s.docs.map(x => x.data()).filter(r => typeof r.lap === 'number' && typeof r.at === 'number');
+    runs = runs.concat(old.filter(r => !runs.some(q => q.id === r.id))); listRuns();
+  }).catch(() => {});
+
+  // ---------- screens ----------
+  function choices(id, list, pick, on) {
+    $(id).replaceChildren(...list.map(([v, t]) => {
+      const b = document.createElement('button');
+      b.textContent = t; b.setAttribute('aria-pressed', on ? on(v) : false);
+      b.onclick = () => { for (const c of $(id).children) c.setAttribute('aria-pressed', c === b); pick(v); };
+      return b;
+    }));
+  }
+  choices('f1', [['slow', 'Zəif dönür'], ['good', 'Yaxşı'], ['sharp', 'Çox həssas']], v => { run.feel = v; store(); });
+  choices('f2', [['slow', 'Yavaş'], ['good', 'Yaxşı'], ['fast', 'Çox sürətli']], v => { run.speed = v; store(); });
+  choices('f3', [['hard', 'Çətin'], ['good', 'Xoşuna gəldi'], ['easy', 'Çox asan']], v => { run.child = v; store(); });
+
+  const SL = [
+    ['limit', 'Sürət həddi', 60, 260, 10, v => v >= 260 ? 'hədsiz' : v + ' km/saat'], ['pitch', 'Qaz təkanı (az = həssas)', .4, 4, .2, v => v + '°'], ['full', 'Tam dönmə üçün yana əymə', 15, 50, 1, v => v + '°'], ['dead', 'Mərkəzdə ölü zona', 0, 8, .5, v => v + '°'],
+    ['smooth', 'Sükanın yumşaqlığı', 0, .25, .01, v => Math.round(v * 1000) + ' ms'], ['curve', 'Mərkəzdə dəqiqlik', 1, 2.5, .05, v => v.toFixed(2)],
+    ['swerve', 'Qəfil dönmənin gücü', .3, 1, .05, v => Math.round(v * 100) + '%'],
+    ['tv', 'TV-də sükanın gücü (telefonda qur)', 1, 1.8, .05, v => Math.round(v * 100) + '%'],
+    ['help', 'Yolda saxlama köməyi', 0, 1, .05, v => Math.round(v * 100) + '%'], ['pace', 'Rəqiblərin sürəti', .6, 1.2, .05, v => Math.round(v * 100) + '%'],
+  ];
+  const out = {};
+  $('sl').replaceChildren(...SL.map(([k, t, a, b, st, f]) => {
+    const l = document.createElement('label'), s = document.createElement('span'), u = document.createElement('output'), i = document.createElement('input');
+    l.className = 'set'; s.textContent = t; Object.assign(i, { type: 'range', id: 's-' + k, min: a, max: b, step: st });
+    out[k] = () => { i.value = o[k]; u.textContent = f(+o[k]); };
+    i.oninput = () => { o[k] = +i.value; u.textContent = f(o[k]); keep(); };
+    l.append(s, u, i); return l;
+  }));
+  for (const k of ['auto', 'inv', 'sound']) $(k).onchange = e => { o[k] = e.target.checked; keep(); fill(); };
+  const fill = () => { stage.classList.toggle('auto', !!o.auto); for (const k in out) out[k](); for (const k of ['auto', 'inv', 'sound']) $(k).checked = o[k]; };
+  // ---------- who drives: how much the game helps, and whether there is a gas pedal ----------
+  const WHO = [
+    ['Uşaq', '100 km/saata qədər. Maşın özü gedir, yolu özü tutur', { full: 30, dead: 2.6, curve: 1.3, smooth: .06, help: .8, swerve: .4, limit: 100, auto: true, pace: .9 }],
+    ['Yeniyetmə', '150 km/saata qədər. Maşın özü gedir, az kömək', { full: 28, dead: 2.2, curve: 1.2, smooth: .05, help: .5, swerve: .5, limit: 150, auto: true, pace: 1 }],
+    ['Pro', '200 km/saatdan yuxarı. Qaz və əyləc səndə, kömək yoxdur', { full: 24, dead: 1.2, curve: 1.15, smooth: .03, help: 0, swerve: 1, limit: 220, auto: false, pace: .97 }],
+  ];
+  const grade = () => Sim.GRADES[o.who] || Sim.GRADES[1];
+  const setWho = k => { if (!WHO[k]) return; Object.assign(o, WHO[k][2]); o.who = k; keep(); fill(); whoButtons(); };
+  function whoButtons() {
+    $('whoList').replaceChildren(...WHO.map(([n, t], k) => { const b = document.createElement('button'), x = document.createElement('b'), y = document.createElement('span'); x.textContent = n; y.textContent = t; b.append(x, y); b.setAttribute('aria-pressed', o.who === k); b.onclick = () => setWho(k); return b; }));
+    choices('preset', WHO.map(([n], k) => [k, n]), setWho, k => k === o.who); $('openWho').textContent = 'Sürücü: ' + (WHO[o.who] || WHO[1])[0];
+  }
+  whoButtons();
+  fill(); listRuns();
+
+  function show(id) {
+    garageOn = id === 'garage'; sheetNow = ''; for (const s of ['home', 'hud', 'result', 'settings', 'paused', 'duo', 'garage', 'remote', 'who', 'places', 'parents']) $(s).hidden = s !== id && !(s === 'hud' && id !== 'home' && id !== 'garage' && mode !== 'home');
+    $('pad').hidden = id !== 'hud' || role === 'screen';
+    $('menu').hidden = id !== 'hud'; $('view4').hidden = id !== 'hud';
+  }
+  /** Free drive uses the cars from the garage; races let everybody pick any car. */
+  const dressed = c => { let p; try { p = (free ? free.save : JSON.parse(localStorage.getItem('drive-junior-free-2')) || {}).paint; } catch { /* private mode */ } return p && p[c.id] !== undefined ? { ...c, color: p[c.id] } : c; };
+  const mine = () => { const c = geo.cars[o.car] || geo.cars[0]; return free.save.own.includes(c.id) ? c : geo.cars.find(q => q.id === (free.save.last || 'sports')) || geo.cars[0]; };
+  /** Swaps the race circuit for the open world. */
+  function roam() {
+    if (!free) free = makeFree();
+    raceRoot.visible = false; for (const M of models) scene.remove(M.G);
+    home2 = false; const w = free.enter(geo.cars, mine());
+    me = w.me; cars = [...w.others, me]; m = fresh(); camYaw = me.yaw; camH = me.y;
+    models = cars.map(c => { const M = carModel(c.cfg.id, c.color, c !== me && !home2 ? 1 : 0); scene.add(M.G); return M; });
+    addFlames(models[models.length - 1]); stage.classList.add('free');
+  }
+  // ---------- real streets ----------
+  // ---------- the slow picture at a board ----------
+  // The car passes the boards in slow motion (parents: every board, now and then, never), filmed from beside it, with the road, the car and the board in the picture. The
+  // hands stay on the wheel, the car keeps to the road by itself meanwhile, and braking, turning hard or a turbo ends it at once.
+  // Never at boards of sponsors, unless the policy says so after its review (see Docs/ADVERTISING.md). Parents can switch it off.
+  let parents = { ...Billboards.PARENT }; const slow = { k: 0, on: false, p: null, t: 0, wait: 14, n: 0, look: 0, seen: new Map(), gain: 1, close: 1 }, GAP = { on: 1.2, rare: 100 }, MOST = { on: 1e9, rare: 6 }, AGAIN = 40; // seconds
+  const boardsHere = () => kind === 'race' ? ['race'] : kind === 'free' ? ['free'] : ['real', 'rally'], helped = () => slow.on ? Math.max(o.help, .95) : o.help;
+  const clearTo = (a, b) => { if (kind === 'real' && real) return real.sight(a, b); if (kind !== 'free') return 1; for (const q of World.boxes) { let t0 = 0, t1 = 1, hit = true; const top = q.h + World.height(q.x, q.z); for (const [p, d, lo, hi] of [[a[0], b[0] - a[0], q.x - q.w / 2, q.x + q.w / 2], [a[2], b[2] - a[2], q.z - q.d / 2, q.z + q.d / 2]]) { if (Math.abs(d) < 1e-6) { if (p < lo || p > hi) hit = false; continue; } const u = (lo - p) / d, v = (hi - p) / d; t0 = Math.max(t0, Math.min(u, v)); t1 = Math.min(t1, Math.max(u, v)); } if (hit && t0 < t1 && a[1] + (b[1] - a[1]) * (t0 + t1) / 2 < top) return 0; } return 1; };
+  const eyeOf = (p, close = slow.close) => Billboards.frame([me.x, me.y || 0, -me.z], Math.sin(me.yaw), -Math.cos(me.yaw), [p.x, p.cy, -p.z], camera.aspect, close);
+  /** Can the board be seen from there, and is there room for the camera? */
+  const roomFor = (p, close) => { const e = eyeOf(p, close).eye, d = Math.hypot(p.x - e[0], p.z + e[2]) || 1, k = Math.min(1, 1.6 / d); if (kind === 'real' && real && (real.W.within(e[0], -e[2]) || real.W.contact(e[0], -e[2], .5))) return false; return clearTo([e[0], e[1], -e[2]], [p.x + (e[0] - p.x) * k, p.cy, p.z + (-e[2] - p.z) * k]) >= 1; };
+  /** Every picture: starts and ends the slow passage. Returns how fast the time goes, 1 = as always. */
+  function direct(dt) {
+    if (mode !== 'drive') { slow.on = false; slow.k = 0; return 1; } const s = Math.sin(me.yaw), c = Math.cos(me.yaw), v = Math.abs(me.v);
+    if (slow.on) { slow.t += dt; const p = slow.p, along = (p.x - me.x) * s + (p.z - me.z) * c; if (along < Billboards.until(p, me.yaw, me.y || 0) || slow.t > 3.8 || input.b > .4 || me.rev || Math.abs(input.s) > .9 || turbo.left > 0 && slow.t > .2 || shaking > .25 || me.v < 3) slow.on = false; }
+    else if ((slow.wait -= dt) <= 0 && (slow.look -= dt) <= 0) { slow.look = .12; const gap = GAP[parents.slow]; if (gap && parents.boards && slow.n < MOST[parents.slow] && camera.aspect > 1.2 && (o.view || 0) < 2 && v > 6 && !me.rev && turbo.left <= 0 && input.b < .1 && Math.abs(input.s) < .7 && shaking < .05) { let best = null, first = 99; const now = performance.now() / 1000; for (const w of boardsHere()) for (const p of Ads.scene[w] || []) {
+      if (slow.seen.has(p.id) && (parents.slow !== 'on' || now - slow.seen.get(p.id) < AGAIN) || p.campaign.paid && !(Ads.manager.policy.slowViewForPaid && Ads.manager.policy.open(Date.now()))) continue; const a = Billboards.near(me.x, me.z, me.yaw, p); if (!a || a >= first) continue; const close = [1, .25].find(q => roomFor(p, q)); if (close === undefined) continue; best = p; first = a; slow.close = close; }
+      if (best) { Object.assign(slow, { on: true, p: best, t: 0, n: slow.n + 1, wait: gap, gain: clamp((Billboards.along(best, me.yaw) ? 8 : 12) / v, .28, .85) }); slow.seen.set(best.id, now); } } }
+    slow.k += ((slow.on ? 1 : 0) - slow.k) * (1 - Math.exp(-dt * (slow.on ? 5 : 3.4))); if (!slow.on && slow.k < .01) { slow.k = 0; } return 1 - (1 - slow.gain) * slow.k;
+  }
+  const filmAt = new THREE.Object3D(), filmTo = new THREE.Vector3();
+  /** The camera glides from its own place to the one of the film and back. */
+  function film() {
+    const f = eyeOf(slow.p), k = slow.k * slow.k * (3 - 2 * slow.k); filmTo.set(...f.eye); const g = kind === 'real' && real ? real.ground(filmTo.x, -filmTo.z) : kind === 'free' && free ? free.ground(filmTo.x, -filmTo.z) : 0; filmTo.y = Math.max(filmTo.y, g + .9);
+    if (slow.on) { filmAt.position.copy(filmTo); filmAt.up.set(0, 1, 0); const m = new THREE.Matrix4().lookAt(filmTo, new THREE.Vector3(...f.at), filmAt.up); filmAt.quaternion.setFromRotationMatrix(m); filmAt.fov = f.fov; filmAt.off = filmTo.clone().sub(new THREE.Vector3(me.x, me.y || 0, -me.z)); } else if (filmAt.off) filmAt.position.set(me.x, me.y || 0, -me.z).add(filmAt.off);
+    camera.position.lerp(filmAt.position, k); camera.quaternion.slerp(filmAt.quaternion, k); camera.fov += ((filmAt.fov || camera.fov) - camera.fov) * k;
+  }
+  // ---------- for parents ----------
+  const setParents = p => { const n = { boards: p.boards !== false, sponsors: p.sponsors === true, slow: ['on', 'rare', 'off'].includes(p.slow) ? p.slow : 'on', counting: p.counting !== false, share: p.share === true && p.counting !== false }; Object.assign(parents, n); o.parents = n; keep(); Ads.parent(n); };
+  const parentCode = () => (parents.boards ? 1 : 0) + '' + (parents.sponsors ? 1 : 0) + ['on', 'rare', 'off'].indexOf(parents.slow) + (parents.counting ? 1 : 0) + (parents.share ? 1 : 0);
+  function openParents() {
+    const a = 6 + Math.floor(Math.random() * 4), b = 12 + Math.floor(Math.random() * 7); let typed = ''; const line = () => { $('gateQ').textContent = `${a} × ${b} = ${typed || '?'}`; }; $('gate').hidden = false; $('parentSet').hidden = true; line();
+    $('gateKeys').replaceChildren(...[1, 2, 3, 4, 5, 6, 7, 8, 9, 'Sil', 0, 'Oldu'].map(k => { const e = document.createElement('button'); e.textContent = k; e.onclick = () => { if (k === 'Sil') typed = ''; else if (k === 'Oldu') { if (+typed === a * b) { $('gate').hidden = true; $('parentSet').hidden = false; fillParents(); return; } typed = ''; } else if (typed.length < 4) typed += k; line(); }; return e; })); show('parents');
+  }
+  function fillParents() {
+    const pick = (id, key, list) => choices(id, list, v => { setParents({ ...parents, [key]: v }); fillParents(); }, v => v === parents[key]); pick('pBoards', 'boards', [[true, 'Göstər'], [false, 'Gizlət']]); pick('pSponsors', 'sponsors', [[false, 'İcazə yoxdur'], [true, 'İcazə ver']]); pick('pSlow', 'slow', [['on', 'Hər lövhədə'], ['rare', 'Hərdən'], ['off', 'Bağlı']]); pick('pCount', 'counting', [[true, 'Say'], [false, 'Sayma']]); pick('pShare', 'share', [[false, 'Göndərmə'], [true, 'Göndər']]);
+    let n = 0, t = 0; for (const r of Object.values(Ads.analytics.sums)) { n += r.viewable; t += r.seconds; } $('pSum').textContent = `Bu cihazda: ${n} dəfə görünən lövhə, orta ${n ? (t / n).toFixed(1) : 0} saniyə. ${parents.share ? 'Həftədə bir dəfə yalnız bu cür cəmlər göndərilir.' : 'Heç yerə göndərilmir.'}`; $('pShareNow').textContent = Ads.server ? '' : 'Hesabat serveri hələ qoşulmayıb: “Göndər” seçilsə də heç nə getmir.'; $('pState').textContent = Ads.manager.policy.open(Date.now()) ? 'Sponsor lövhələri qaydalar üzrə yoxlanılıb.' : 'İndi oyunda ödənişli reklam yoxdur: qaydalar yoxlanılıb bitməyib.';
+  }
+  let real = null, realWorld = null, spotNow = null, dark = null;
+  /** Sends a part to the graphics chip before it is shown, so that the picture does not stop when it appears. */
+  function upload(o) { if (!dark) { dark = { scene: new THREE.Scene(), to: new THREE.WebGLRenderTarget(1, 1), eye: new THREE.PerspectiveCamera() }; dark.scene.overrideMaterial = new THREE.MeshBasicMaterial(); } const p = o.parent, was = renderer.getRenderTarget(), set = v => o.traverse(x => { if (x.isMesh) x.frustumCulled = v; }); set(false); dark.scene.add(o); renderer.setRenderTarget(dark.to); renderer.render(dark.scene, dark.eye); renderer.setRenderTarget(was); set(true); p.add(o); }
+  let villages = []; // villages that have been fetched, for the search
+  function openPlaces() {
+    const b = (p, more, go) => { const e = document.createElement('button'); e.type = 'button'; e.textContent = p.name; if (more) { const s = document.createElement('span'); s.textContent = more; e.append(s); } e.onclick = go || (() => goReal(p)); return e; }, top = () => { $('places').scrollTop = 0; };
+    const all = () => [...Places.BAKU, ...Places.TOWNS, ...Places.WORLD, ...villages], az = (p, q) => p.name.localeCompare(q.name, 'az'), old = Array.isArray(o.spots) ? o.spots : [], clear = t => { $('qMsg').textContent = t; $('qList').className = ''; $('qList').replaceChildren(); };
+    /** A town: itself and everything round it, by the alphabet. */
+    const district = async t => {
+      clear(t.name + ': kəndlər yüklənir…'); $('q').value = ''; $('qList').append(b({ ...t, name: t.name }, 'Mərkəzdə sür')); top(); let l; try { l = (await RealMap.around(t.lat, t.lon)).filter(p => p.name !== t.name && p.far > .8).map(p => ({ ...p, country: 'AZ' })).sort(az); } catch { l = []; }
+      villages = [...villages.filter(p => !l.some(q => q.name === p.name && Math.abs(q.lat - p.lat) < .02)), ...l]; $('qMsg').textContent = l.length ? `${t.name} ətrafında ${l.length} kənd və qəsəbə:` : 'Kəndlərin siyahısı yüklənmədi. İnterneti yoxla.'; $('qList').className = 'many'; $('qList').replaceChildren(b(t, 'mərkəz'), ...l.map(p => b(p, Math.round(p.far) + ' km'))); top(); if (window.DriveTV) $('qList').firstChild.focus();
+    };
+    const how = () => { choices('qHow', [[0, 'Gəzinti'], [1, 'Yarış']], v => { o.realRace = v; keep(); how(); }, v => v === (o.realRace ? 1 : 0)); $('qLv').hidden = !o.realRace; if (o.realRace) choices('qLv', Sim.LEVELS.map((l, i) => [i, `${l.name}\n${l.cars} maşın`]), v => { o.level = v; keep(); levels(); }, v => v === o.level); }; how();
+    $('qOld').replaceChildren(...old.map(p => b(p))); $('qOldT').hidden = !old.length; $('qBaku').replaceChildren(...[...Places.BAKU].sort(az).map(p => b(p))); $('qTowns').replaceChildren(...[...Places.TOWNS].sort(az).map(p => b(p, '', () => district(p)))); $('qWorld').replaceChildren(...Places.WORLD.map(p => b(p))); $('q').value = ''; clear(''); show('places'); $('remote').hidden = true; top();
+    $('q').oninput = () => { const l = Places.match(all(), $('q').value); clear(l.length ? 'Yeri seç:' : ''); $('qList').className = 'many'; $('qList').append(...l.map(p => b(p))); };
+    $('find').onsubmit = async e => { e.preventDefault(); const q = $('q').value.trim(); if (q.length < 2) return; $('q').blur(); const mine = Places.match(all(), q, 8), got = []; clear('Axtarılır…'); $('qList').append(...mine.map(p => b(p))); try { got.push(...(await RealMap.find(q, 'az')).map(p => ({ ...p, country: 'AZ' }))); if (!got.length && !mine.length) got.push(...await RealMap.find(q)); $('qMsg').textContent = got.length || mine.length ? 'Yeri seç:' : 'Tapılmadı. Aşağıda rayonu seç, kəndləri açılacaq.'; $('qList').append(...got.map(p => b(p, p.more))); } catch { $('qMsg').textContent = mine.length ? 'Yeri seç:' : 'Axtarış alınmadı. İnterneti yoxla və bir az sonra yenidən sına.'; } };
+  }
+  function goReal(p) {
+    const land = p.country || (Places.WORLD.some(q => q.name === p.name) ? '*' : Places.TOWNS.some(q => q.name === p.name) || Places.BAKU.some(q => q.name === p.name) ? 'AZ' : '*'); p = { country: land, name: p.name, lat: +p.lat.toFixed(5), lon: +p.lon.toFixed(5) }; spotNow = { ...p, race: !!o.realRace, country: land }; { o.spots = [p, ...(o.spots || []).filter(q => q.name !== p.name)].slice(0, 6); keep(); }
+    if (window.DriveTV) screenGo('real'); else if (role === 'wheel') { order('real:' + JSON.stringify([p.lat, p.lon, p.name, o.realRace ? 1 : 0, o.level, land])); show('hud'); } else { role = 'solo'; document.body.className = ''; start('real'); sound(); }
+  }
+  /** Loads the map of the chosen place and builds it. Returns an error text, or null when all is well. */
+  async function enterReal() {
+    if (!free) free = makeFree(); if (!spotNow) spotNow = { name: 'Bakı', lat: 40.3752, lon: 49.8478 };
+    const id = spotNow.lat + ',' + spotNow.lon; if (realWorld !== id || real.moved) { let w; try { w = await RealMap.load(spotNow.lat, spotNow.lon); } catch (e) { console.warn(e); return 'Xəritə yüklənmədi. İnterneti yoxla.'; } if (!w.startAt()) return 'Burada maşın yolu tapılmadı. Başqa yer seç.'; if (mode !== 'ready') return ''; if (real) real.dispose(); say('Küçələr qurulur…', 9000); await wait(60); real = RealDrive({ get field() { return grade().field; }, scene, camera, look, say, thud, chime, crash, hurt, mend, honk, bank: free.save, keep: free.keep, dollars: free.dollars, get weather() { return weather; }, refill: q => { turbo.charge = Math.min(1, turbo.charge + q); }, shake: k => { shaking = Math.max(shaking, k); }, upload, time, finish: finishReal }, w, spotNow); realWorld = id; }
+    raceRoot.visible = false; for (const M of models) scene.remove(M.G); home2 = false; const c = mine(), w = real.enter(geo.cars, c, free.save.paint[c.id] === undefined ? c.color : free.save.paint[c.id], { race: !!spotNow.race, level: o.level });
+    me = w.me; cars = [...w.others, me]; m = fresh(); camYaw = me.yaw; camH = 0; models = cars.map(c => { const M = carModel(c.cfg.id, c.color, c !== me ? 1 : 0); scene.add(M.G); return M; }); addFlames(models[models.length - 1]); stage.classList.add('real'); camera.far = 16000; camH = me.y || 0; return null;
+  }
+  function unroam() {
+    if (stage.classList.contains('real')) { stage.classList.remove('real'); real.leave(); camera.far = 3400; raceRoot.visible = true; scene.fog.near = 260; scene.fog.far = 1550; $('place').classList.remove('cash'); $('fix').hidden = true; camH = 0; }
+    if (!stage.classList.contains('free')) return;
+    stage.classList.remove('free'); free.leave(); raceRoot.visible = true;
+    sun.color.setHex(0xfff0d8); sun.intensity = 2.6; hemi.color.setHex(0xdff0ff); hemi.intensity = 2.1; scene.fog.color.setHex(0xb4dcf5); camH = 0;
+  }
+  // ---------- seasons ----------
+  if (o.season === undefined) { o.season = 'auto'; o.seasonNow = 3; }
+  /** k = 0 spring, 1 summer, 2 autumn, 3 winter. now = everything at once, otherwise the colours spread. */
+  function setSeason(k, now, tell) {
+    o.seasonNow = k; keep(); weather.set(k); look.season(weather.LIST[k].id); const id = weather.LIST[k].id;
+    raceRoot.traverse(x => { const u = x.material && x.material.color; if (u && !x.isInstancedMesh) { if (x.userData.tone === undefined) x.userData.tone = u.getHex(); u.setHex(weather.tone(x.userData.tone, id)); } });
+    for (const [g, kind] of paints) weather.paint(g, kind, id);
+    if (free) free.setSeason(k, now); if (real) real.setSeason(k, now); if (tell) say(weather.LIST[k].say, 2200, true); seasonButtons();
+  }
+  function seasonButtons() { choices('seasons', [...weather.LIST.map((s, i) => [i, s.name]), ['auto', 'Növbə ilə']], v => { o.season = v; if (v === 'auto') keep(); else setSeason(v, true); }, v => v === o.season); }
+  let sayUntil = 0;
+  /** While driving every message goes into one small bar at the top; only the countdown is written large. */
+  function say(t, ms, small) { const bar = small || mode === 'drive'; $('big').textContent = bar ? t.replace(/\n/g, '  ·  ') : t; $('big').classList.toggle('bar', !!bar); if (bar) ms = Math.min(ms, 2600); sayUntil = performance.now() + ms; }
+
+  /** home = only Claude beside the player, for the picture behind the menu. */
+  function grid(home) {
+    level = Sim.LEVELS[o.level] || Sim.LEVELS[0];
+    cars = Sim.field(track, geo.cars, level, dressed(geo.cars[o.car] || geo.cars[0]), home);
+    me = cars[cars.length - 1]; place = cars.length;
+    for (const M of models) scene.remove(M.G);
+    home2 = !!home; models = cars.map(c => { const M = carModel(c.cfg.id, c.color, c !== me && !home2 ? 1 : 0); scene.add(M.G); return M; });
+    addFlames(models[models.length - 1]);
+    $('dots').replaceChildren(...cars.map(c => { const e = document.createElementNS('http://www.w3.org/2000/svg', 'circle'); e.setAttribute('r', c === me ? 6 : 4); e.setAttribute('fill', c === me ? '#ff5a4f' : '#' + c.color.toString(16).padStart(6, '0')); e.setAttribute('stroke', c === me ? '#fff' : '#10263b'); e.setAttribute('stroke-width', c === me ? 2 : 1); return e; }));
+    m = fresh(); shout = 3; camYaw = me.yaw;
+  }
+  let seasonAt = 0;
+  async function start(what) {
+    if (what) { o.kind = kind = what; keep(); }
+    if (role === 'solo') { say('Telefonu yanüstə, rahat tut', 9000); show('hud'); mode = 'ready'; land(); stage.classList.toggle('tilt', await startTilt()); if (mode !== 'ready') return; }
+    else stage.classList.remove('tilt');
+    turbo.left = 0; turbo.charge = 1; tilt.set = []; tilt.go = 0;
+    if (kind === 'real') { say('Xəritə yüklənir…', 60000); show('hud'); mode = 'ready'; await wait(60); if (mode !== 'ready') return; unroam(); const no = await enterReal(); if (mode !== 'ready') return; if (no !== null) { kind = 'race'; mode = 'home'; grid(true); show('home'); $('hello').textContent = no; if (role === 'screen') { role = 'solo'; document.body.className = ''; } return; } setSeason(o.season === 'auto' ? 1 : o.seasonNow, true); say(spotNow.name, 3000); }
+    else if (kind === 'free') { say('Dünya qurulur…', 9000); show('hud'); mode = 'ready'; await wait(60); if (mode !== 'ready') return; roam(); setSeason(o.seasonNow, true); seasonAt = free.clock; await Promise.race([zoo, wait(5000)]); await wait(30); if (mode !== 'ready') return; } else { say('Hazırlanır…', 9000); show('hud'); mode = 'ready'; await wait(60); if (mode !== 'ready') return; unroam(); grid(); if (o.season === 'auto' && what) setSeason((o.seasonNow + 1) % 4, true); }
+    warm(); if (kind !== 'real') for (const w of boardsHere()) Ads.count(w); slow.seen.clear(); { const race = kind === 'race' || spotNow && kind === 'real' && spotNow.race; slow.wait = parents.slow === 'on' ? (race ? 6 : 3) : race ? 25 : 14; } mode = 'count'; count = 3.6; input.g = input.b = input.s = 0; show('hud'); sound(); }
+  async function land() { // keeps the screen from turning over while steering; browsers may refuse, and that is fine
+    if (!navigator.maxTouchPoints) return;
+    try { await document.documentElement.requestFullscreen(); await screen.orientation.lock('landscape'); } catch { /* optional */ }
+  }
+  $('drive').onclick = () => { role = 'solo'; document.body.className = ''; start('race'); sound(); };
+  $('roam').onclick = () => { role = 'solo'; document.body.className = ''; start('free'); sound(); };
+  const levels = () => choices('levels', Sim.LEVELS.map((l, i) => [i, `${l.name}\n${l.cars} maşın`]), v => { o.level = v; keep(); }, v => v === o.level);
+  $('openDuo').onclick = () => show('duo'); $('closeDuo').onclick = () => show('home');
+  $('beScreen').onclick = () => screenGo('free'); $('beScreen2').onclick = () => screenGo('race');
+  async function screenGo(what) {
+    role = 'screen'; document.body.className = 'tv'; kind = what; await start(); if (mode !== 'count') return; mode = 'wait'; say('Bağlantı qurulur…', 1e9);
+    const r = await getRoom();
+    if (!r) { say('Bu cihazda bağlantı yoxdur. claude.ai hesabına daxil ol.', 6000); mode = 'home'; setTimeout(() => show('home'), 3500); return; }
+    if (mode === 'wait') say('Telefonda KuchaGo-nu aç,\n“TV ilə oyna” düyməsini bas', 1e9);
+    r.presence({ role: 'screen', kmh: 0, gear: 'D1', ack: 0 }).catch(() => {});
+  }
+  $('realGo').hidden = !window.Native; $('realGo').onclick = openPlaces; $('closePlaces').onclick = () => { if (role === 'wheel') { show('hud'); } else show('home'); };
+  $('openWho').onclick = () => show('who'); $('closeWho').onclick = () => { if (o.who === undefined) setWho(1); show('home'); };
+  $('beWheel').onclick = async () => {
+    role = 'wheel'; document.body.className = 'phone'; mode = 'wheel'; land(); show('hud');
+    const t = startTilt(), r = await getRoom(); stage.classList.toggle('tilt', await t); center();
+    if (!r) { say('Bağlantı alınmadı. claude.ai hesabına daxil ol.', 5000); }
+  };
+  $('bmap').onclick = () => { if (kind === 'free' && free) free.bigMap(true); };
+  $('menu').onclick = () => { if (role === 'wheel') return other('screen') ? order('pause') : leave(); was = mode; mode = 'pause'; show('paused'); meter(); if (kind === 'free' && free) free.bigMap(); if (kind === 'real') real.bigMap(); };
+  /** One small line on the pause sheet of the TV: how fast the picture is there and how quick the link. */
+  function meter() { let e = $('meter'); if (!e) { e = document.createElement('p'); e.id = 'meter'; e.style.cssText = 'font-size:14px;opacity:.75;margin:10px 0 0'; $('paused').append(e); } const f = m.frames.slice(-900).sort((a, b) => a - b), at = k => f.length ? Math.round(1000 / f[Math.floor((f.length - 1) * k)]) : 0; e.hidden = role !== 'screen'; e.textContent = `Ölçmə: ${at(.5)} kadr/s, ən zəif ${at(.97)} · əlaqə ${rtt == null ? '?' : rtt} ms · ${renderer.domElement.width}×${renderer.domElement.height} · səviyyə ${quality}`; }
+  const resume = () => { tilt.set = []; mode = was === 'drive' ? 'count' : was; count = 1.5; show('hud'); };
+  let was = 'drive';
+  $('resume').onclick = resume;
+  const leave = $('leave').onclick = () => {
+    if (role !== 'wheel' && m && m.t > 10 && mode !== 'home') { judge(); if (kind === 'free') roamed(); else if (kind === 'race') { record(false); store(); } }
+    stage.classList.remove('tilt');
+    if (room) room.presence({ role: 'none' }).catch(() => {}); role = 'solo'; document.body.className = ''; kind = 'race'; unroam(); mode = 'home'; grid(true); show('home'); };
+  function roamed() { const main = Object.entries(m.method).sort((a, b) => b[1] - a[1])[0]; run = { id: Date.now().toString(36), at: Date.now(), role, control: main ? main[0] : '', car: me.cfg.id, turbos: m.turbos, corrections: m.turns, flicks: m.flicks, quality, help: o.help, limit: o.limit, season: o.seasonNow, stalls: m.stalls, lines: LINES[lines], gfx: o.gfx || 'auto', ratio: renderer.getPixelRatio(), view: o.view || 0, ...free.report() }; store(); }
+  $('view4').onclick = () => { if (role === 'wheel') looks++; else nextView(); };
+  $('back').onclick = () => { if (kind === 'free') { free.rescue(); free.mend(); camYaw = me.yaw; } else if (kind === 'real') { real.rescue(); real.mend(); camYaw = me.yaw; } else toRoad(); resume(); };
+  $('again').onclick = () => start(); $('toHome').onclick = () => leave();
+  const openSet = () => { if (geo) { const c = geo.cars[o.car] || geo.cars[0]; picture($('pickPic'), c); $('pickName').textContent = c.name + ' · dəyiş'; } fill(); show('settings'); };
+  $('tune').onclick = $('openSet').onclick = openSet;
+  choices('gfx', [['auto', 'Avtomatik'], ['high', 'Ən gözəl'], ['low', 'Ən sürətli']], v => { o.gfx = v; next = null; lines = v === 'high' ? 0 : v === 'low' ? 4 : window.DriveTV ? SHARP : 4; if (v === 'auto') { o.level4 = window.DriveTV ? 3 : 1; o.lines = lines; delete o.noLines; failed.clear(); o.slow = []; } keep(); detail(v === 'low' ? 3 : v === 'high' ? 0 : o.level4); }, v => v === (o.gfx || 'auto'));
+  $('openParents').onclick = openParents; $('closeParents').onclick = $('gateBack').onclick = openSet; $('pClear').onclick = () => { Ads.analytics.clear(); Ads.keep(); fillParents(); };
+  $('closeSet').onclick = () => { if (mode === 'result') start(); else { mode = 'home'; grid(true); show('home'); } };
+  // ---------- garage ----------
+  const PAINTS = [0xd3222a, 0xff7a1a, 0xffc93c, 0x2e9e3e, 0x12a5b5, 0x2f6fd6, 0x7a2fd0, 0xff6fb5, 0xf2f2ee, 0x1c2126];
+  const LOT = [['Şəhər maşınları', ['hatch', 'sedan', 'suv', 'taxi', 'classic', 'pickup', 'van', 'cabrio', 'bus']], ['Sürətli maşınlar', ['sports', 'tuner', 'muscle', 'racer', 'supercar', 'formula']], ['Xilasedicilər', ['police', 'ambulance', 'fire']], ['Yolsuzluq', ['offroad', 'buggy', 'monster']]], ORDER = LOT.flatMap(q => q[1]);
+  const ABOUT = { hatch: 'Balaca və çevik. Öyrənmək üçün rahatdır.', sedan: 'Sakit ailə maşını.', suv: 'Hündür, otda da yaxşı gedir.', taxi: 'Damalı zolaqlı sarı taksi.', classic: 'Nənə və babaların vaxtından. Tələsmir.', pickup: 'Arxasında yük yeri var, otda yaxşı gedir.', van: 'Bütün dostlara yer çatar.', cabrio: 'Üstü açıqdır.', bus: 'Uzun və ağırdır, geniş dön.', sports: 'Cəld və itaətkar.', tuner: 'Böyük qanadlı şəhər yarışçısı.', muscle: 'Güclü mühərrik, tez götürülür.', racer: 'Yarış üçün qurulub.', supercar: 'Alçaq və çox cəld.', formula: 'Hamısından cəld, döngədə yola yapışır.', police: 'Damında mayak var.', ambulance: 'Köməyə tələsir.', fire: 'Nərdivanı və şlanqı var. Ağırdır.', offroad: 'Dağ və ot yolları üçün.', buggy: 'Açıq çərçivə, iri təkər, otda yaxşı gedir.', monster: 'Nəhəng təkərlər, otda da dayanmır.' };
+  const shots = new Map(), picture = (e, c) => { // cars.webp: six pictures in a row, in the order of geo.cars; a repainted car gets its own photo in the garage
+    const i = geo.cars.indexOf(c), own = shots.get(c.id + '/' + dressed(c).color); if (own) { e.style.background = `url(${own}) center/100% 100% no-repeat`; return; } e.style.background = ''; e.style.backgroundPosition = `${i % 6 * 20}% ${Math.floor(i / 6) / (Math.ceil(geo.cars.length / 6) - 1) * 100}%`; };
+  let hall = null, seen = 0, garageFrom = 'home', garageOn = false; const cards = new Map();
+  /** The room where the chosen car turns slowly. Drawn with the same paint as in the game. */
+  function makeHall() {
+    const s = new THREE.Scene(), c = new THREE.PerspectiveCamera(34, 1, .3, 120), light = new THREE.DirectionalLight(0xfff4e2, 2.6); s.background = new THREE.Color(0x8fb9d6); s.fog = new THREE.Fog(0x8fb9d6, 14, 34);
+    light.position.set(6, 10, 7); light.castShadow = true; light.shadow.mapSize.set(1024, 1024); light.shadow.bias = -.0006; Object.assign(light.shadow.camera, { left: -6, right: 6, top: 6, bottom: -6, near: 1, far: 30 }); s.add(new THREE.HemisphereLight(0xe8f3ff, 0x707a80, 1.9), light);
+    const ground = new THREE.Mesh(new THREE.CircleGeometry(40, 48), new THREE.MeshStandardMaterial({ color: 0x66747f, roughness: .8 })), stand = new THREE.Mesh(new THREE.CylinderGeometry(4.6, 4.7, .12, 64), new THREE.MeshStandardMaterial({ color: 0x3a4650, roughness: .5 })); ground.rotation.x = -Math.PI / 2; ground.position.y = -.12; stand.position.y = -.06; ground.receiveShadow = stand.receiveShadow = true; s.add(ground, stand);
+    let M = null, turn = 2.5;
+    return { scene: s, camera: c, set turn(v) { turn = v; },
+      put(car) { const d = dressed(car); if (M && M.id === d.id && M.color === d.color) return; if (M) s.remove(M.G); M = carModel(d.id, d.color, 0); s.add(M.G); const k = Math.max(1, (car.half || 1.2) / 2.1); stand.scale.set(k, 1, k); },
+      draw(dt, w, h, photo) {
+        turn += dt * .45; M.G.rotation.y = turn; M.G.position.y = .01; for (const [q, , front] of M.wheels) q.rotation.y = front ? .35 : 0; s.environment = scene.environment; const k = Math.max(1, M.l.b / 2.9) * (M.id === 'monster' ? 1.3 : 1), far = (photo ? 5.4 : Math.max(9.5, 20.5 * h / w)) * k, mid = (M.id === 'monster' ? 1.15 : .68) * (M.l.b > 4 ? 1.8 : M.l.b > 3.25 ? 1.3 : 1);
+        c.position.set(0, mid + far * .2, far); c.lookAt(0, mid, 0); c.aspect = w / h; if (photo) c.clearViewOffset(); else c.setViewOffset(w, h, w * .25, h * .2, w, h); c.updateProjectionMatrix(); look.U.uMask.value = 1; look.U.uRef.value = 0; renderer.setRenderTarget(null); renderer.toneMappingExposure = 1; renderer.render(s, c);
+      } };
+  }
+  /** Takes a picture of a repainted car for its card. */
+  function photo(c) {
+    const d = dressed(c), key = c.id + '/' + d.color; if (d.color === c.color || shots.has(key)) return; const v = $('view'), k = Math.min(v.width / 320, v.height / 180), q = document.createElement('canvas'); q.width = 320; q.height = 180;
+    hall.put(c); hall.turn = 2.5; hall.draw(0, v.width, v.height, true); q.getContext('2d').drawImage(v, (v.width - 320 * k) / 2, (v.height - 180 * k) / 2, 320 * k, 180 * k, 0, 0, 320, 180); shots.set(key, q.toDataURL('image/jpeg', .85));
+  }
+  const ownCar = c => free.save.own.includes(c.id);
+  function fillGarage(news) {
+    const G = free, c = geo.cars[seen], has = ownCar(c), cost = G.PRICE[c.id], less = cost - G.save.money, paid = G.save.paint[c.id]; $('cash').textContent = G.dollars(G.save.money);
+    for (const [id, b] of cards) { const k = geo.cars.find(q => q.id === id), h = ownCar(k); b.setAttribute('aria-pressed', k === c); b.className = h ? 'own' : ''; b.lastChild.textContent = h ? 'Sənindir' : G.dollars(G.PRICE[id]); picture(b.firstChild, k); }
+    $('cName').textContent = c.name; $('deal').textContent = news || ABOUT[c.id] + (has ? '' : ' Almadan da dairəvi yarışda sürə bilərsən.');
+    $('bars').replaceChildren(...[['Cəldlik', (c.acc - 3.5) / 5.5], ['Dönmə', (c.grip - 5.5) / 6.5], ['Əyləc', (c.brk - 6.5) / 7.5]].map(([n, v]) => { const d = document.createElement('div'), i = document.createElement('i'), b = document.createElement('b'); d.textContent = n; b.style.width = Math.round(clamp(v, .08, 1) * 100) + '%'; i.append(b); d.append(i); return d; }));
+    $('carGo').hidden = has; $('carGo').disabled = less > 0; $('carGo').textContent = less > 0 ? `Hələ ${G.dollars(less)} lazımdır` : `Al: ${G.dollars(cost)}`;
+    const list = [c.color, ...PAINTS.filter(p => p !== c.color)], now = paid === undefined ? c.color : paid; $('paints').hidden = !has;
+    list.forEach((p, i) => { let b = $('paints').children[i]; if (!b) $('paints').append(b = document.createElement('button')); b.hidden = false; b.style.background = '#' + p.toString(16).padStart(6, '0'); b.setAttribute('aria-label', i ? 'Rəng: 2 000 $' : 'Öz rəngi: pulsuz'); b.setAttribute('aria-pressed', now === p); b.disabled = i > 0 && G.save.money < 2000 && now !== p;
+      b.onclick = () => { if (now === p) return; if (i) { if (!G.buy(c.id, p)) return; } else G.repaint(c.id); photo(c); hall.put(c); fillGarage(i ? `${c.name} rəngləndi: 2 000 $` : 'Öz rənginə qayıtdı.'); }; });
+    for (let i = list.length; i < $('paints').children.length; i++) $('paints').children[i].hidden = true;
+  }
+  /** Looks at a car. An owned one is taken at once; any can be raced on the circuit. */
+  function look2(i, quiet) { seen = i; const c = geo.cars[i]; o.car = i; keep(); if (ownCar(c)) { free.save.last = c.id; free.keep(); } hall.put(c); hall.turn = 2.5; fillGarage(); if (!quiet) cards.get(c.id).scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
+  const beside = d => { const k = ORDER.indexOf(geo.cars[seen].id); look2(geo.cars.findIndex(c => c.id === ORDER[(k + d + ORDER.length) % ORDER.length])); };
+  function openGarage(from) {
+    if (!free) free = makeFree(); if (!hall) hall = makeHall(); garageFrom = from; seen = geo.cars.indexOf(from === 'paused' ? mine() : geo.cars[o.car] || geo.cars[0]); if (seen < 0) seen = 0;
+    if (!cards.size) $('lot').replaceChildren(...LOT.flatMap(([title, ids]) => { const h = document.createElement('h3'); h.textContent = title; return [h, ...ids.map(id => { const b = document.createElement('button'), p = document.createElement('i'), n = document.createElement('b'), t = document.createElement('span'), i = geo.cars.findIndex(c => c.id === id); p.className = 'pic'; n.textContent = geo.cars[i].name; b.append(p, n, t); b.onclick = () => look2(i, true); cards.set(id, b); return b; })]; }));
+    for (const c of geo.cars) if (free.save.paint[c.id] !== undefined) photo(c); hall.turn = 2.5; garageOn = true; show('garage'); look2(seen); cards.get(geo.cars[seen].id).scrollIntoView({ block: 'center' }); if (window.DriveTV) cards.get(geo.cars[seen].id).focus({ preventScroll: true });
+  }
+  $('carL').onclick = () => beside(-1); $('carR').onclick = () => beside(1);
+  $('carGo').onclick = () => { const c = geo.cars[seen]; if (ownCar(c) || !free.buy(c.id)) return; fanfare(true); look2(seen); fillGarage(`${c.name} artıq sənindir!`); if (window.DriveTV) $('closeGarage').focus(); };
+  const makeFree = () => FreeDrive({ get field() { return grade().field; }, get limit() { return o.limit; }, scene, camera, look, zoo, houses, say, thud, chime, crash, fanfare, hurt, mend, honk, get weather() { return weather; }, refill: q => { if (turbo.left <= 0) turbo.charge = Math.min(1, turbo.charge + q); else turbo.left = Math.min(Sim.TURBO.secs, turbo.left + q * 2); }, turned: () => { camYaw = me.yaw; camH = me.y; }, shake: k => { shaking = Math.max(shaking, k); }, stats: () => renderer.info.render.triangles });
+  $('openGarage').onclick = () => { if (geo) openGarage('home'); }; $('toGarage').onclick = () => openGarage('paused'); $('pickCar').onclick = () => { if (geo) openGarage('settings'); };
+  $('closeGarage').onclick = () => {
+    garageOn = false; last = 0; if (garageFrom === 'settings') { if (mode === 'home') grid(true); openSet(); return; } if (mode === 'home') { grid(true); show('home'); return; }
+    const at = { x: me.x, z: me.z, yaw: me.yaw }; if (mine().id !== me.cfg.id || me.color !== (free.save.paint[me.cfg.id] === undefined ? mine().color : free.save.paint[me.cfg.id])) { roam(); Object.assign(me, at, { y: undefined }); camYaw = me.yaw; }
+    resume();
+  };
+  function toRoad() {
+    const a = track.at(me.i), b = track.at(me.i + 1);
+    me.x = a[0]; me.z = a[1]; me.yaw = Math.atan2(b[0] - a[0], b[1] - a[1]); me.v = 0; m.resets++; camYaw = me.yaw;
+  }
+  document.addEventListener('visibilitychange', () => { last = 0; if (audio) audio.ctx[document.hidden ? 'suspend' : 'resume'](); });
+
+  // ---------- engine sound ----------
+  let audio = null;
+  function sound() {
+    if (!o.sound || audio) return;
+    try {
+      const ctx = new AudioContext(), g = ctx.createGain(), f = ctx.createBiquadFilter();
+      f.type = 'lowpass'; f.frequency.value = 420; g.gain.value = 0; f.connect(g); g.connect(ctx.destination);
+      const os = [1, 2.01].map((k, i) => { const x = ctx.createOscillator(); x.type = i ? 'triangle' : 'sawtooth'; x.connect(f); x.start(); return [x, k]; });
+      audio = { ctx, g, os };
+    } catch { /* silent */ }
+  }
+  /** A soft bump, strength 0..1. */
+  function thud(k) {
+    if (navigator.vibrate && k > .4) navigator.vibrate(30 + 50 * k);
+    if (!audio || !o.sound) return;
+    const t = audio.ctx.currentTime, x = audio.ctx.createOscillator(), g = audio.ctx.createGain(); x.frequency.setValueAtTime(130, t); x.frequency.exponentialRampToValueAtTime(42, t + .16);
+    g.gain.setValueAtTime(.32 * k, t); g.gain.exponentialRampToValueAtTime(.001, t + .22); x.connect(g); g.connect(audio.ctx.destination); x.start(t); x.stop(t + .24);
+  }
+  function chime() {
+    if (!audio || !o.sound) return;
+    [660, 880, 1320].forEach((f, i) => { const t = audio.ctx.currentTime + i * .09, x = audio.ctx.createOscillator(), g = audio.ctx.createGain(); x.type = 'triangle'; x.frequency.value = f; g.gain.setValueAtTime(.13, t); g.gain.exponentialRampToValueAtTime(.001, t + .35); x.connect(g); g.connect(audio.ctx.destination); x.start(t); x.stop(t + .4); });
+  }
+  /** Bending metal and breaking glass. */
+  function crash(k) {
+    if (navigator.vibrate) navigator.vibrate(40 + 160 * k);
+    if (!audio || !o.sound) return;
+    const c = audio.ctx, t = c.currentTime, n = Math.floor(c.sampleRate * (.25 + .5 * k)), b = c.createBuffer(1, n, c.sampleRate), d = b.getChannelData(0); for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / n, 3);
+    for (const [type, f, v] of [['lowpass', 700, .5], ['highpass', 3800, .1 + .14 * k]]) { const x = c.createBufferSource(), q = c.createBiquadFilter(), g = c.createGain(); x.buffer = b; q.type = type; q.frequency.value = f; g.gain.value = v * (.3 + .7 * k); x.connect(q); q.connect(g); g.connect(c.destination); x.start(t); }
+    thud(k);
+  }
+  function fanfare(big) {
+    if (!audio || !o.sound) return;
+    (big ? [523, 659, 784, 1047, 784, 1047] : [523, 784]).forEach((f, i) => { const t = audio.ctx.currentTime + i * .14, x = audio.ctx.createOscillator(), g = audio.ctx.createGain(); x.type = 'square'; x.frequency.value = f; g.gain.setValueAtTime(.06, t); g.gain.exponentialRampToValueAtTime(.001, t + (i > 2 ? .6 : .3)); x.connect(g); g.connect(audio.ctx.destination); x.start(t); x.stop(t + .65); });
+  }
+  function honk(k) {
+    if (!audio || !o.sound) return;
+    for (const f of [370, 466]) { const t = audio.ctx.currentTime, x = audio.ctx.createOscillator(), q = audio.ctx.createGain(); x.type = 'sawtooth'; x.frequency.value = f; q.gain.setValueAtTime(.05 * k, t); q.gain.setValueAtTime(.05 * k, t + .38); q.gain.linearRampToValueAtTime(0, t + .45); x.connect(q); q.connect(audio.ctx.destination); x.start(t); x.stop(t + .5); }
+  }
+  /** The sound of rain. */
+  let shower = null;
+  function hiss() {
+    if (!audio) return; const c = audio.ctx, k = o.sound && mode === 'drive' ? weather.wet * (kind === 'free' && free ? 1 - .8 * free.cover : 1) : 0; if (!shower && k < .02) return;
+    if (!shower) { const b = c.createBuffer(1, c.sampleRate * 2, c.sampleRate), d = b.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; const x = c.createBufferSource(), f = c.createBiquadFilter(); shower = c.createGain(); x.buffer = b; x.loop = true; f.type = 'bandpass'; f.frequency.value = 2400; f.Q.value = .4; shower.gain.value = 0; x.connect(f); f.connect(shower); shower.connect(c.destination); x.start(); }
+    shower.gain.setTargetAtTime(.055 * k, c.currentTime, .3);
+  }
+  function hum() {
+    if (!audio) return;
+    const on = o.sound && (mode === 'drive' || mode === 'count'), x = Math.abs(me.v) * 3.6 / me.cfg.top * me.cfg.gears, t = audio.ctx.currentTime;
+    for (const [q, k] of audio.os) q.frequency.setTargetAtTime((46 + 9 * Math.floor(x) + 40 * (x % 1) + 10 * input.g - (me.cut > 0 ? 14 : 0)) * k, t, .06);
+    audio.g.gain.setTargetAtTime(on ? .035 + .05 * input.g : 0, t, .1);
+  }
+
+  // ---------- picture ----------
+  let camYaw = 0, pull = 7, fov = 60, flames, quality = 0;
+  function mesh(parts, shadow) {
+    const G = new THREE.Group();
+    for (const p of parts) {
+      const v = new Float32Array(p.v); // Unity is left-handed: mirror z and flip each triangle
+      for (let i = 0; i < v.length; i += 9) for (let k = 0; k < 3; k++) { const t = v[i + 3 + k]; v[i + 3 + k] = v[i + 6 + k]; v[i + 6 + k] = t; }
+      for (let i = 2; i < v.length; i += 3) v[i] *= -1;
+      const b = new THREE.BufferGeometry(); b.setAttribute('position', new THREE.BufferAttribute(v, 3)); b.computeVertexNormals();
+      const c = new THREE.Color(p.c), one = new Float32Array(v.length).fill(1); b.setAttribute('color', new THREE.BufferAttribute(one, 3)); // white: the colour of the material does the season
+      const kind = p.c === 0x4a4e55 ? 'road' : [0x6e9e4b, 0xe3d3a0, 0x7c8b7a, 0x6d8291, 0x8796a0].includes(p.c) ? 'ground' : [0x3f7a3b, 0x2f6b3f, 0x55893d, 0x6b4a2f].includes(p.c) ? 'leaf' : 'plain', mat = look.surface[kind](); mat.color.copy(c); if (p.c === 0x3e93c9) mat.roughness = .12;
+      const o3 = new THREE.Mesh(b, mat); o3.castShadow = shadow; o3.receiveShadow = !shadow; G.add(o3);
+    }
+    return G;
+  }
+  let woods = null, paints = [];
+  /** Places for advertising boards round the circuit, left and right in turn, where nothing else stands. */
+  function raceAds() {
+    const out = [], high = []; for (const p of geo.track) for (let i = 0; i < p.v.length; i += 3) if (p.v[i + 1] > .7 && p.v[i + 1] < 40) high.push(p.v[i], p.v[i + 2]);
+    let run = 80, side = 1, nth = 0; for (let i = 0; i < track.n; i++) { run += track.spacing; if (run < 105) continue; const a = track.at(i), b = track.at(i + 1), l = Math.hypot(b[0] - a[0], b[1] - a[1]), ux = (b[0] - a[0]) / l, uz = (b[1] - a[1]) / l;
+      for (const q of [side, -side]) { const x = a[0] + uz * q * 16.5, z = a[1] - ux * q * 16.5; let free = true; for (let k = 0; k < track.n && free; k++) { const c = track.at(k); if (Math.hypot(c[0] - x, c[1] - z) < 13.5) free = false; } for (let k = 0; k < high.length && free; k += 2) if (Math.abs(high[k] - x) < 7 && Math.abs(high[k + 1] - z) < 7) free = false;
+        if (!free || out.some(p => Math.hypot(p.x - x, p.z - z) < 60)) continue; out.push({ id: 'track' + out.length, type: 'race', street: 'circuit', terrain: 'circuit', x, y: 0, z, yaw: Math.atan2(ux, uz) + q * .2, size: 1.3 }); run = 0; side = -q; break; } }
+    return Billboards.thin(out);
+  }
+  /** The track without its plain trees, houses and mountains: better ones take their places. Returns the parts that stay. */
+  function scenery() {
+    const TRUNK = 0x6b4a2f, CROWN = [0x3f7a3b, 0x2f6b3f, 0x55893d], ROOF = 0xa8483a, WALL = [0xf0e2c4, 0xe7b59a, 0xbfd6e0, 0xf4f1e8], HILL = [0x7c8b7a, 0x6d8291, 0x8796a0], part = c => geo.track.find(p => p.c === c), trees = [], homes = [], G = raceRoot;
+    { const v = part(TRUNK).v; let q = null; for (let i = 0; i < v.length; i += 3) { if (!q || Math.hypot(v[i] - q.x / q.n, v[i + 2] - q.z / q.n) > 1.6) trees.push(q = { x: 0, z: 0, n: 0 }); q.x += v[i]; q.z += v[i + 2]; q.n++; } }
+    const list = trees.map((t, i) => ({ x: t.x / t.n, z: t.z / t.n, kind: i % 3 ? 'pine' : 'tree', v: i % 2, s: .8 + .5 * ((i * 37) % 11) / 11, r: i * 1.7 })); woods = Nature.forest(G, list, look.surface.foliage(), 150); for (const g of woods.groups) for (const l of g.lod) if (!paints.some(p => p[0] === l)) paints.push([l, [0, 1].some(v => [0, 1, 2].some(q => l === Nature.make('pine', v, q))) ? 'pine' : 'tree']);
+    if (houses) { const w = WALL.map(part).filter(Boolean).flatMap(p => p.v), v = part(ROOF).v, mat = look.surface.house(), made = new Map(); for (let i = 0; i < v.length; i += 36) { let x = 0, z = 0, top = -1; for (let k = i; k < i + 36; k += 3) if (v[k + 1] > top) { top = v[k + 1]; x = v[k]; z = v[k + 2]; }
+      const c = []; for (let k = 0; k < w.length; k += 3) if (Math.hypot(w[k] - x, w[k + 2] - z) < 7.5 && !c.some(q => Math.hypot(q[0] - w[k], q[1] - w[k + 2]) < .1)) c.push([w[k], w[k + 2]]); if (c.length < 3) continue; const o = c[0], n = c.slice(1).sort((a, b) => Math.hypot(a[0] - o[0], a[1] - o[1]) - Math.hypot(b[0] - o[0], b[1] - o[1])), yaw = Math.atan2(n[1][0] - o[0], n[1][1] - o[1]) - Math.PI / 2, id = ['cottage', 'farm', 'family'][homes.length % 3], col = homes.length % 5, key = id + col; if (!made.has(key)) { const g = Nature.house(houses[id], col); made.set(key, g); paints.push([g, 'top']); }
+      const face = track.at(track.near ? 0 : 0) && Math.atan2(-x, -z), turnBy = Math.round((face - yaw - Math.PI) / (Math.PI / 2)) * Math.PI / 2, m = new THREE.Mesh(made.get(key), mat); m.position.set(x, 0, -z); m.rotation.y = -(yaw + turnBy); m.castShadow = true; m.scale.setScalar(.95); G.add(m); homes.push(m); } }
+    { const g = Nature.horizon(World.rim(), World.rimPoint, false, 454); g.computeVertexNormals(); look.crease(g, .5); G.add(new THREE.Mesh(g, look.surface.rock({}, true))); paints.push([g, 'far']); }
+    return geo.track.filter(p => p.c !== TRUNK && !CROWN.includes(p.c) && !HILL.includes(p.c) && !(houses && (p.c === ROOF || WALL.includes(p.c)))).map(p => p.c === 0xf2f2ec ? { ...p, v: p.v.filter((_, i) => { const k = i - i % 9; return Math.max(p.v[k + 1], p.v[k + 4], p.v[k + 7]) < 40; }) } : p);
+  }
+  /** One car part as a single coloured mesh, so that twelve cars stay cheap to draw. */
+  const shapes = new Map(), blob = new THREE.PlaneGeometry(1, 1); let paint, shadowy;
+  let detailed = null, houses = null; // cars.bin, houses.bin
+  function shape(id, color, far) { // far: '' the detailed car, 1 the light one, 2 the plain one for cars that are only dots
+    const key = id + '/' + color + (far || '');
+    if (shapes.has(key)) return shapes.get(key);
+    if (detailed && detailed[id] && far !== 2) { const b = Models.carGeometry(detailed[id + (far ? '~' : '')], id.endsWith('_wheel') ? undefined : color === undefined ? geo.cars.find(c => c.id === id).color : color); shapes.set(key, b); return b; }
+    const base = (geo.cars.find(c => c.id === id) || {}).color, parts = geo[id], size = parts.reduce((n, p) => n + p.v.length, 0), v = new Float32Array(size), c = new Float32Array(size), q = new THREE.Color();
+    let k = 0;
+    for (const p of parts) {
+      q.setHex(p.c === base && p.f === 1 && color !== undefined ? color : p.c);
+      for (let i = 0; i < p.v.length; i += 9) for (const t of [0, 6, 3]) { v[k] = p.v[i + t]; v[k + 1] = p.v[i + t + 1]; v[k + 2] = -p.v[i + t + 2]; c[k] = q.r; c[k + 1] = q.g; c[k + 2] = q.b; k += 3; } // mirrored z, flipped triangle
+    }
+    const b = new THREE.BufferGeometry(); b.setAttribute('position', new THREE.BufferAttribute(v, 3)); b.setAttribute('color', new THREE.BufferAttribute(c, 3)); b.computeVertexNormals();
+    look.crease(b, id.endsWith('_wheel') ? .8 : .74); b.setAttribute('mk', new THREE.BufferAttribute(Float32Array.from(parts.flatMap(p => Array(p.v.length / 3).fill(p.f))), 1));
+    b.userData.f = parts.flatMap(p => Array(p.v.length / 9).fill(p.f)); // what each triangle is made of: 2 glass, 3 lights
+    shapes.set(key, b); return b;
+  }
+  // ---------- damage: the body is cut into small triangles once, then bent where it was hit ----------
+  let shaking = 0;
+  function soft(M) {
+    if (M.soft) return M.soft;
+    const clean = M.body.geometry, g = clean.index ? clean.toNonIndexed() : clean, P = g.attributes.position.array, C = g.attributes.color.array, NN = g.attributes.normal.array, f = Array.from({ length: P.length / 9 }, (_, i) => g.attributes.mk.array[i * 3]), v = [], c = [], kinds = [];
+    const vn = [], cut = (a, b, d, col, k, n) => { // corners are [x, y, z, nx, ny, nz]; halves the longest edge; the rule depends only on the edge, so neighbours stay joined
+      const L = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]), e = [L(a, b), L(b, d), L(d, a)], m = Math.max(...e);
+      if (m < .42 || n > 9) { for (const q of [a, b, d]) { v.push(q[0], q[1], q[2]); vn.push(q[3], q[4], q[5]); } for (const q of col) c.push(q); kinds.push(k); return; }
+      const h = (p, q) => p.map((x, i) => (x + q[i]) / 2);
+      if (m === e[0]) { const q = h(a, b); cut(a, q, d, col, k, n + 1); cut(q, b, d, col, k, n + 1); } else if (m === e[1]) { const q = h(b, d); cut(a, b, q, col, k, n + 1); cut(a, q, d, col, k, n + 1); } else { const q = h(d, a); cut(a, b, q, col, k, n + 1); cut(q, b, d, col, k, n + 1); }
+    }, corner = i => [P[i], P[i + 1], P[i + 2], NN[i], NN[i + 1], NN[i + 2]];
+    for (let i = 0; i < P.length; i += 9) cut(corner(i), corner(i + 3), corner(i + 6), [...C.slice(i, i + 9)], f[i / 9], 0);
+    const b = new THREE.BufferGeometry(); b.setAttribute('position', new THREE.Float32BufferAttribute(v, 3)); b.setAttribute('color', new THREE.Float32BufferAttribute(c, 3)); b.setAttribute('normal', new THREE.Float32BufferAttribute(vn, 3));
+    b.setAttribute('mk', new THREE.Float32BufferAttribute(kinds.flatMap(k => [k, k, k]), 1)); M.clean = clean; M.body.geometry = b; return M.soft = { b, rest: v, kinds, col: b.attributes.color.array.slice(), nor: b.attributes.normal.array.slice() };
+  }
+  const rough = (x, y, z) => { const s = Math.sin(x * 12.9 + y * 78.2 + z * 37.7) * 43758.5; return s - Math.floor(s); };
+  const fold = (x, y, z) => .5 + .3 * Math.sin(x * 11 + y * 7 + 1.7 * Math.sin(z * 6)) + .2 * Math.sin(z * 17 - x * 5 + y * 13); // broad folds, as sheet metal makes them
+  /** Dents car c at side, along (metres right, ahead). nx, nz: the way the metal is pushed, in the car's own axes. k = strength 0..1. */
+  function hurt(c, side, along, nx, nz, k) {
+    const M = models[cars.indexOf(c)]; if (!M) return; why = 'hit';
+    if (nz < -.5 && k > .3) c.cracked = true; // the windscreen
+    const { b, rest, kinds } = soft(M), p = b.attributes.position.array, col = b.attributes.color.array, y0 = M.l.r + .35, R = .75 + .95 * k, deep = .1 + .62 * k, head = Math.abs(nz) > .7, sx = head ? .55 : 1, sz = head ? 1 : .6;
+    for (let i = 0; i < p.length; i += 3) {
+      const d = Math.hypot((rest[i] - side) * sx, (rest[i + 1] - y0) * .55, (-rest[i + 2] - along) * sz) / R; if (d >= 1) continue;
+      const u = (1 - d * d) * deep * (.55 + .9 * fold(rest[i], rest[i + 1], rest[i + 2])), lim = q => clamp(q, -.8, .8);
+      p[i] = rest[i] + lim(p[i] - rest[i] + nx * u); p[i + 1] += (fold(rest[i + 2], 3, rest[i]) - .42) * u * .55; p[i + 2] = rest[i + 2] + lim(p[i + 2] - rest[i + 2] - nz * u);
+    }
+    for (let t = 0; t < kinds.length; t++) {
+      const i = t * 9, d = Math.hypot(((rest[i] + rest[i + 3] + rest[i + 6]) / 3 - side) * sx, ((rest[i + 1] + rest[i + 4] + rest[i + 7]) / 3 - y0) * .5, (-(rest[i + 2] + rest[i + 5] + rest[i + 8]) / 3 - along) * sz), r = rough(t, side, along);
+      let q = null, m = 1; if (kinds[t] === 2 && k > .3 && d < .9 + 2.4 * k) q = r > .5 ? .82 : r > .25 ? .5 : .12; else if (kinds[t] === 3 && d < R) q = .1; else if (kinds[t] < 2 && d < R * .85) m = .55 + .35 * r;
+      for (let j = i; j < i + 9; j++) col[j] = q === null ? Math.max(.03, col[j] * m) : q;
+    }
+    { const nn = b.attributes.normal.array, moved = i => Math.abs(p[i] - rest[i]) + Math.abs(p[i + 1] - rest[i + 1]) + Math.abs(p[i + 2] - rest[i + 2]) > .012; // only the bent sheet metal gets sharp folds
+      for (let i = 0; i < p.length; i += 9) { if (!moved(i) && !moved(i + 3) && !moved(i + 6)) continue; const ax = p[i + 3] - p[i], ay = p[i + 4] - p[i + 1], az = p[i + 5] - p[i + 2], bx = p[i + 6] - p[i], by = p[i + 7] - p[i + 1], bz = p[i + 8] - p[i + 2], x = ay * bz - az * by, y = az * bx - ax * bz, z = ax * by - ay * bx, l = Math.hypot(x, y, z) || 1; for (let j = i; j < i + 9; j += 3) { nn[j] = nn[j] * .3 + x / l * .7; nn[j + 1] = nn[j + 1] * .3 + y / l * .7; nn[j + 2] = nn[j + 2] * .3 + z / l * .7; } } }
+    b.attributes.position.needsUpdate = b.attributes.color.needsUpdate = b.attributes.normal.needsUpdate = true;
+  }
+  function mend(c) { c.cracked = false; const M = models[cars.indexOf(c)]; if (M && M.soft && c === me) { const S = M.soft, A = S.b.attributes; A.position.array.set(S.rest); A.color.array.set(S.col); A.normal.array.set(S.nor); A.position.needsUpdate = A.color.needsUpdate = A.normal.needsUpdate = true; } else if (M && M.soft) { M.body.geometry = M.clean; M.soft.b.dispose(); M.soft = null; } }
+  /** far: the light version, for every car but the player's. */
+  let home2 = false; // behind the menu both cars are close
+  function carModel(id, color, far) {
+    const G = new THREE.Group(), l = geo.layout.find(x => x.id === id), wheels = [], solid = g => { const o3 = new THREE.Mesh(g, paint); o3.castShadow = true; return o3; }, body = solid(shape(id, color, far));
+    G.add(body);
+    for (const z of [1, -1]) for (const x of [-1, 1]) {
+      const h = new THREE.Group(), w = solid(shape(id + '_wheel', undefined, far));
+      h.position.set(x * l.t, l.r, -z * l.b / 2); h.add(w); G.add(h); wheels.push([h, w, z > 0]);
+    }
+    const under = new THREE.Mesh(blob, shadowy); under.rotation.x = -Math.PI / 2; under.scale.set(l.t * 2 + 1.5, l.b + (l.b > 4 ? 4 : 2.7), 1); under.position.y = .045; under.renderOrder = 2; G.add(under); // the dark contact under a car
+    return { G, under, body, wheels, l, id, color, far: far ? 1 : 0, turn: 0, roll: 0, pitch: 0, pv: 0 };
+  }
+  function addFlames(M) {
+    flames = new THREE.Group();
+    for (const x of [-.45, .45]) for (const [c, r, h] of [[0xff8a1f, .17, 1.3], [0xfff0a0, .09, .8]]) {
+      const f = new THREE.Mesh(new THREE.ConeGeometry(r, h, 8), new THREE.MeshBasicMaterial({ color: c })); f.rotation.x = Math.PI / 2; f.position.set(x, Math.max(.42, M.l.r * .9), M.l.b / 2 + (M.l.b > 4 ? 1.55 : .95) + h / 2); flames.add(f);
+    }
+    M.G.add(flames);
+  }
+  function pose(M, c, dt) {
+    M.G.position.set(c.x, .03 + (c.y === undefined ? 0 : c.y + .1), -c.z); M.G.rotation.set(-(c.pitch || 0), -c.yaw, -(c.tilt || 0), 'YXZ');
+    if (c === me) M.wheels.forEach(w => { w[0].visible = o.view !== 2 || mode === 'home'; });
+    if (kind !== 'race') M.G.visible = Math.abs(c.x - me.x) + Math.abs(c.z - me.z) < 520 && (c === me || Math.hypot(c.x - camera.position.x, c.z + camera.position.z) > 3.6); // nothing blocks the view
+    M.under.visible = !(c.air > .06); if (window.DriveTV && c !== me) { const near = Math.abs(c.x - me.x) + Math.abs(c.z - me.z) < 130; for (const w of M.wheels) w[0].visible = near; M.under.visible = M.under.visible && near; }
+    if (M.far && !M.soft && detailed) { // simpler shapes far away
+      const d = Math.abs(c.x - camera.position.x) + Math.abs(c.z + camera.position.z), want = d > (M.far === 2 ? 75 : 85) ? 2 : 1; if (want !== M.far) { M.far = want; M.body.geometry = shape(M.id, M.color, want); for (const [, w] of M.wheels) w.geometry = shape(M.id + '_wheel', undefined, want); } }
+    M.turn -= c.v / M.l.r * dt;
+    const e = 1 - Math.exp(-6 * dt), acc = dt > 0 ? (c.v - M.pv) / dt : 0; M.pv = c.v;
+    M.roll += (clamp(c.rate * c.v * .006, -.07, .07) - M.roll) * e; M.pitch += (clamp(acc * .004, -.04, .04) - M.pitch) * e;
+    M.body.rotation.set(M.pitch, 0, M.roll);
+    for (const [h, w, front] of M.wheels) { if (front) h.rotation.y = -c.wheel * Math.PI / 180; w.rotation.x = M.turn; }
+  }
+  function aim(dt) {
+    const tall = stage.clientWidth < stage.clientHeight;
+    if (mode === 'home') {
+      const a = clock * .12, r = 8.5, s = Math.sin(a), c = Math.cos(a);
+      camera.position.set(me.x + s * r, 2.1, -me.z + c * r); camera.lookAt(me.x, tall ? .9 : .7, -me.z); camera.fov = tall ? 62 : 46;
+    } else if (o.view > 1) {
+      const id = me.cfg.id, inside = o.view === 2, f = [Math.sin(me.yaw), -Math.cos(me.yaw)], Y = me.y || 0, tilt2 = (me.pitch || 0), e = me.cfg.eye || 1.31, side = inside && id !== 'formula' ? -.34 : 0, ahead = inside ? me.cfg.seat || -.1 : me.cfg.nose || .55, up = inside ? e : e - .02;
+      camYaw = me.yaw; camH = Y; const px = me.x + f[0] * ahead - f[1] * side, pz = -me.z + f[1] * ahead + f[0] * side;
+      camera.position.set(px, Y + up - ahead * Math.tan(tilt2), pz); camera.lookAt(px + f[0] * 20, Y + up - (inside ? 1.5 : 2) - 20 * Math.tan(tilt2), pz + f[1] * 20); camera.rotateZ(-(me.tilt || 0) - clamp(me.rate * me.v * .0012, -.03, .03)); camera.fov = (tall ? 82 : 62) + Math.min(260, Math.abs(me.v) * 3.6) * .05 + (turbo.left > 0 ? 8 : 0);
+    } else {
+      let d = me.yaw - camYaw; d = Math.atan2(Math.sin(d), Math.cos(d)); camYaw += d * (1 - Math.exp(-(7.5 + 3 * (input.q || 0)) * dt));
+      camH += ((me.y || 0) - camH) * (1 - Math.exp(-10 * dt));
+      const C = me.cfg, back = C.back || 0, f = [Math.sin(camYaw), -Math.cos(camYaw)], near = o.view === 1, k = near ? 4.3 + Math.abs(me.v) * .008 + (C.near || back * .8) : (tall ? 8 : 7) + Math.abs(me.v) * .03 + back;
+      if (kind === 'real' && real && real.W) { let q = 1.5; while (q < k + 1 && !real.W.within(me.x - f[0] * q, me.z + f[1] * q)) q += .5; q = Math.max(2.2, q - 1); pull = q < pull ? q : pull + (Math.min(k, q) - pull) * .06; } else pull = k;
+      const cx = me.x - f[0] * pull, cz = -me.z - f[1] * pull;
+      let h = camH + (near ? 1.75 : tall ? 3.4 : 2.7) + (C.up || 0);
+      if (kind === 'free' && free) h = Math.max(h, free.ground(cx, -cz) + 1.5); if (kind === 'real' && real) h = Math.max(h, real.ground(cx, -cz) + 1.6);
+      camera.position.set(cx, h, cz);
+      camera.lookAt(me.x + f[0] * 5, camH + (near ? .95 : tall ? -.6 : 1.1) - (kind === 'real' ? 5 * Math.tan(me.pitch || 0) * .8 : 0), -me.z + f[1] * 5); // tall screens lift the car clear of the controls
+      const want = (tall ? 70 : 57) + Math.min(260, Math.abs(me.v) * 3.6) * .09 + (turbo.left > 0 ? 12 : 0) + (input.k ? 6 : 0); // wider with speed: feels faster
+      fov += (want - fov) * (1 - Math.exp(-5 * dt)); camera.fov = fov;
+    }
+    stage.classList.toggle('film', slow.on && mode === 'drive'); if (slow.k > .004 && slow.p) film();
+    if (shaking > .01) { const q = shaking * .5; camera.position.x += Math.sin(clock * 71) * q; camera.position.y += Math.abs(Math.sin(clock * 59)) * q; camera.rotation.z += Math.sin(clock * 47) * q * .06; shaking *= Math.exp(-5 * dt); }
+    camera.updateProjectionMatrix();
+    { const y = kind === 'real' ? me.y || 0 : 0; sun.position.set(me.x + 45, y + 80, -me.z + 40); sun.target.position.set(me.x, y, -me.z); }
+  }
+  function size() {
+    if (!renderer) return;
+    const w = stage.clientWidth, h = stage.clientHeight; if (!w || !h) return; renderer.setPixelRatio(Math.min(devicePixelRatio || 1, LINES[lines] / Math.min(w, h)));
+    renderer.setSize(w, h, false); camera.aspect = w / h; look.size(renderer.domElement.width, renderer.domElement.height, quality);
+  }
+  // A new level of detail makes the phone build all materials again, and the picture stands still for seconds. So during
+  // a drive only the number of pixels goes down; the level itself changes before the next start.
+  // The sharpness is counted in lines of the picture, whatever the size of the page: a television reports a small page and has a large screen.
+  const LINES = [1080, 900, 810, 720, 648, 576], SHARP = 3; let lines = o.gfx === 'high' ? 0 : o.gfx === 'low' ? 4 : Math.min(5, Math.max(0, o.lines === undefined ? (window.DriveTV ? SHARP : 4) : o.lines)), slowFor = 0, probe = [], next = null, why = ''; const failed = new Set(o.slow || []); // details that proved too slow on this device
+  function adapt(ms) {
+    if (o.gfx === 'low' || o.gfx === 'high') return; // chosen by hand
+    probe.push(ms); if (probe.length < 60) return;
+    const fps = 1000 / probe.sort((a, b) => a - b)[36]; probe = []; // one long picture does not count
+    slowFor = fps < 24 ? slowFor + 2 : fps < 34 ? slowFor + 1 : 0;
+    if (slowFor < 3) return; slowFor = 0; if (quality < 3) { failed.add(quality); o.slow = [...failed]; next = quality + 1; o.level4 = next; }
+    if (lines < 3 || lines < 5 && quality > 2) { o.noLines = lines; lines++; o.lines = lines; why = 'pixels'; size(); } keep();
+  }
+  /** After a drive that ran smoothly all the time the next one gets a sharper picture, and then more details. */
+  function judge() {
+    const f = m.frames.slice().sort((a, b) => a - b); if (o.gfx === 'low' || o.gfx === 'high' || next !== null || f.length < 1200 || f[Math.floor(f.length * .9)] > 19) return;
+    if (lines > 0 && o.noLines !== lines - 1) { lines--; o.lines = lines; size(); } else if (quality > 0 && !failed.has(quality - 1)) { next = quality - 1; o.level4 = next; } keep();
+  }
+  /** Before the start: builds and draws everything once, also what is hidden, so that nothing has to be prepared while driving. */
+  function warm() {
+    if (next !== null && !o.gfx || next !== null && o.gfx === 'auto') detail(next); next = null; slowFor = 0; probe = [];
+    for (const M of models) { shape(M.id, M.color, 2); shape(M.id + '_wheel', undefined, 2); } if (kind !== 'race') soft(models[cars.indexOf(me)]);
+    const back = []; scene.traverse(x => { if (x === raceRoot && kind !== 'race') return; if (!x.visible || x.frustumCulled) { back.push([x, x.visible, x.frustumCulled]); x.visible = true; x.frustumCulled = false; } });
+    aim(0); renderer.info.reset(); look.render({ dt: 0, level: quality, wet: 0, grey: 0, night: 0, cover: 0, mist: scene.fog.color, speed: 0, cut: true });
+    for (const [x, v, f] of back) { x.visible = v; x.frustumCulled = f; } last = 0;
+  }
+  /** 0 = everything, 1 = fewer pixels, 2 = no moving shadows, rays or blur, 3 = no finishing at all. */
+  function detail(q) { quality = q; renderer.shadowMap.enabled = q < 2; scene.traverse(x => { for (const m of [].concat(x.material || [])) m.needsUpdate = true; }); size(); }
+  new ResizeObserver(size).observe(stage);
+
+  // ---------- loop ----------
+  let cutAt = ''; const cloud = new THREE.Color(0xa9b6c2), skyTop = new THREE.Color(), skyLow = new THREE.Color(), soil = new THREE.Color(), sunDir = new THREE.Vector3(.42, .72, .5), sunCol = new THREE.Color();
+  let seen2 = [0, 0, 0], seen3 = [0, 0, 0], raceEnv = '', last = 0, bank = 0, screenAt = 0, hudAt = 0;
+  const STEP = 1 / 60;
+  // The rules run in even steps of 1/60 s, the pictures come when the screen is ready. Without this the cars would stand still
+  // in one picture and jump twice in the next, which looks like trembling, most of all on a TV with 24 or 50 pictures a second.
+  const PATH = ['x', 'z', 'yaw', 'y', 'pitch', 'tilt']; let pace = 17;
+  const note = () => { for (const c of cars) { const w = c.path || (c.path = {}); for (const k of PATH) w[k] = c[k]; } };
+  function between(u) { for (const c of cars) { const w = c.path; if (!w || Math.abs(c.x - w.x) + Math.abs(c.z - w.z) > 4 || !(Math.abs(c.yaw - w.yaw) < 1)) { c.real = null; continue; } const q = c.real = {}; for (const k of PATH) { q[k] = c[k]; if (c[k] !== undefined && w[k] !== undefined) c[k] += (c[k] - w[k]) * u; } } }
+  const settled = () => { for (const c of cars) if (c.real) { Object.assign(c, c.real); c.real = null; } };
+  let told = false;
+  function tick(dt) {
+    let method = 'phone', age = 0;
+    if (role === 'screen') age = remote(dt); else method = local(dt);
+    if (mode === 'wait') { if (age < 450) { say('Sükan qoşuldu!', 1200); mode = 'count'; count = 3.6; } return; }
+    if (mode === 'count') { const b = Math.ceil(count); count -= dt; const a = Math.ceil(count); if (a !== b || $('big').textContent === '') { if (a > 0) say(a > 3 ? '3' : String(a), 1100); } if (count <= 0) { centerDone(); if (tilt.go < 0) tilt.go = 0; say('Getdik!', 600); mode = 'drive'; } return; }
+    if (mode !== 'drive') return;
+    if (role === 'screen' && !told && m.t > 5) { told = true; say('Menyu: pultda OK, telefonda II', 4000, true); }
+    const i = { ...input };
+    const swerve = role === 'screen' ? Math.min(1, o.swerve + .12) : o.swerve; if (kind === 'race') Sim.assist(me, i, track, helped(), turbo.left > 0, swerve);
+    if (kind === 'race') me.cfg.grip *= .5 + .5 * weather.slip;
+    if (input.t && !turbo.was && turbo.charge >= 1 && !me.rev) { turbo.left = Sim.TURBO.secs; turbo.charge = 0; m.turbos++; why = 'turbo'; if (navigator.vibrate) navigator.vibrate(60); }
+    turbo.was = input.t;
+    if (turbo.left > 0) turbo.left -= dt; else turbo.charge = Math.min(1, turbo.charge + dt / (Sim.TURBO.refill + (kind === 'race' ? 2 * o.level : 0)));
+    const limit = kind === 'race' ? Math.min(220, o.limit) : o.limit >= 260 ? 0 : o.limit; Object.assign(me, grade().car);
+    if (kind === 'real') { real.tick(dt, i, turbo.left > 0, limit, helped(), swerve); measure(dt, method, age); if (role === 'screen' && age > 1200) say('Telefonu gözləyirəm…', 300); return; }
+    if (kind === 'free') {
+      free.tick(dt, i, turbo.left > 0, limit, helped(), swerve); measure(dt, method, age);
+      if (role === 'screen' && age > 1200) say('Telefonu gözləyirəm…', 300);
+      return;
+    }
+    const before = me.v, green = Math.abs(me.off) > FULL_GRASS;
+    Sim.watch(me, dt);
+    for (const c of cars) if (c !== me) c.plan = Sim.rival(c, cars, me, track, level, Math.min(180, limit), o.pace, dt);
+    for (const c of cars) if (c !== me) Sim.step(c, c.plan, dt, Math.min(180, limit) * 1.25, false);
+    Sim.live(me, i, dt, 0); Sim.step(me, i, dt, limit, green, turbo.left > 0);
+    // A "sudden drop" is losing speed fast without braking, turbo ending or grass. It should never happen.
+    const lost = !input.b && !green && turbo.charge > .15 && (before - me.v) / dt * 3.6 > 22;
+    if (lost && !m.falling) m.drops++; m.falling = lost;
+    for (let a = 0; a < cars.length; a++) for (let b = a + 1; b < cars.length; b++) if (Sim.touch(cars[a], cars[b], track) && cars[b] === me) m.touch += dt;
+    measure(dt, method, age);
+    let done = false;
+    for (const c of cars) if (track.progress(c)) {
+      if (c === me) {
+        m.laps.push(m.t - m.laps.reduce((x, y) => x + y, 0));
+        if (me.laps === level.laps - 1 && level.laps > 1) say('Son dövrə!', 1600); else if (me.laps < level.laps) say('Dövrə ' + (me.laps + 1), 1400);
+      }
+      if (c.laps >= level.laps && !c.done) { c.done = m.t; done = done || c === me; }
+    }
+    const now = Sim.order(cars).indexOf(me) + 1;
+    if (now < place && m.t > shout && turbo.left <= 0 && $('big').textContent === '') { say(now === 1 ? 'Birincisən!' : 'Ötdün!', 800); shout = m.t + 4; }
+    if (now > place && m.t > 3) { m.lostPlaces++; if (m.t > shout && $('big').textContent === '') { say('Səni ötdülər!', 800); shout = m.t + 4; } }
+    if (now < place && m.t > 3) m.passes++;
+    place = now;
+    if (Sim.leash(me, track)) { m.resets++; camYaw = me.yaw; say('Yola qayıtdıq!', 1200); }
+    if (role === 'screen' && age > 1200) say('Telefonu gözləyirəm…', 300);
+    if (done) finish();
+  }
+  function frame(now) {
+    requestAnimationFrame(frame);
+    const ms = last ? now - last : 0, dt = Math.min(.1, ms / 1000); last = now; clock += dt;
+    if ($('big').textContent && now > sayUntil && role !== 'wheel') $('big').textContent = '';
+    if (mode === 'home' && tilt.on) { $('dot').style.left = 50 + clamp(tilt.roll / 45, -1, 1) * 44 + '%'; $('allow').hidden = true; }
+    const s = role === 'wheel' || role === 'solo' ? input.s : 0;
+    if (role === 'wheel') $('bigTurn').setAttribute('transform', `rotate(${(s * 95).toFixed(1)})`); else $('rim').setAttribute('transform', `rotate(${(s * 100).toFixed(1)})`);
+    listenRemote(now);
+    $('turbo').style.setProperty('--c', turbo.left > 0 ? turbo.left / Sim.TURBO.secs : turbo.charge);
+    $('turbo').classList.toggle('full', turbo.charge >= 1); $('turbo').classList.toggle('on', turbo.left > 0);
+    $('push').style.transform = `scaleY(${(input.g - input.b).toFixed(2)})`; $('push').style.background = input.b > input.g ? '#ff5a4f' : '#3fd07f';
+    if (role === 'wheel') { wheelTick(now, dt); return; }
+    if (!track) return;
+    if (mode === 'drive' && ms > 0 && ms < 500) { m.frames.push(ms); adapt(ms); }
+    { const I = renderer.info, k = [I.programs ? I.programs.length : 0, I.memory.geometries, I.memory.textures]; if (mode === 'drive' && ms > 90 && ms < 9000 && m.t > .5 && m.stalls.length < 14) m.stalls.push(`${m.t.toFixed(0)}s ${Math.round(ms)}ms ${why || '?'} ${k.map((v, i) => v - seen3[i]).join('/')}`); seen3 = seen2; seen2 = k; why = ''; } // what stopped the picture, for the measurements
+    if ($('settings').hidden && mode !== 'pause' && !document.hidden) { bank = Math.min(bank + dt * direct(dt), .1); while (bank >= STEP) { note(); tick(STEP); bank -= STEP; } if (ms < 200) pace += (ms - pace) * .05; }
+    if (mode === 'drive') between(bank / STEP);
+    cars.forEach((c, k) => pose(models[k], c, dt)); aim(dt);
+    if (kind === 'race' && woods) woods.update(camera.position);
+    const roaming = kind === 'free' && stage.classList.contains('free');
+    if (roaming && o.season === 'auto' && mode === 'drive' && free.clock - seasonAt > 200) { seasonAt = free.clock; setSeason((o.seasonNow + 1) % 4, false, true); }
+    weather.frame(mode === 'pause' ? 0 : dt, camera, Math.sin(me.yaw) * me.v, Math.cos(me.yaw) * me.v, roaming ? free.cover : 0, quality > 1, renderer.domElement.height); hiss();
+    if (!roaming) { const q = weather.grey; scene.background.setHex(0x8fcdf4).lerp(cloud, q * .8); scene.fog.color.setHex(0xb4dcf5).lerp(cloud, q * .8); sun.intensity = 2.6 * (1 - .5 * q); look.environment(skyTop.setHex(0x2f7fd8).lerp(cloud, q * .8), skyLow.setHex(0xa9d6f2).lerp(cloud, q * .7), soil.setHex({ spring: 0x5d7a3a, summer: 0x5f7440, autumn: 0x7a6536, winter: 0x7e8d9a }[weather.now.id]), sunDir, sunCol.setHex(0xfff0d8).multiplyScalar(1 - .75 * q), raceEnv !== weather.now.id); raceEnv = weather.now.id; } else raceEnv = '';
+    if (kind === 'real' && stage.classList.contains('real')) real.frame(mode === 'pause' ? 0 : dt, now);
+    if (roaming) free.frame(mode === 'pause' ? 0 : dt, now, sun, hemi, mode === 'drive' ? ms : 0);
+    flames.visible = turbo.left > 0; flames.scale.z = .8 + .35 * Math.sin(now / 18); hum();
+    if (now - hudAt > 80) {
+      hudAt = now;
+      $('kmh').textContent = Math.round(Math.abs(me.v) * 3.6); $('gear').textContent = Sim.gear(me);
+      const racing = mode === 'drive' || mode === 'pause' || mode === 'count' || mode === 'ready';
+      $('place').hidden = !racing || mode === 'ready'; if (kind === 'race') $('place').firstChild.textContent = place; if (kind === 'race') $('place').lastChild.textContent = '/' + cars.length;
+      if (kind === 'race') $('lap').textContent = mode === 'drive' ? 'Dövrə ' + Math.min(level.laps, me.laps + 1) + '/' + level.laps + '  ' + time(m.t) : '';
+      $('wheel').setAttribute('aria-valuenow', Math.round(s * 100));
+      if (kind === 'race') cars.forEach((c, k) => { const p = onMap(c.x, c.z), e = $('dots').children[k]; e.setAttribute('cx', p[0]); e.setAttribute('cy', p[1]); });
+    }
+    if (role === 'screen' && room && now - screenAt > 45) { screenAt = now; room.presence({ role: 'screen', st: garageOn ? 'garage' : mode, kmh: Math.round(Math.abs(me.v) * 3.6), gear: Sim.gear(me), ack: lastAck, charge: +turbo.charge.toFixed(2), boost: +turbo.left.toFixed(1) }).catch(() => {}); }
+    renderer.info.reset(); if (garageOn) { hall.draw(dt, stage.clientWidth, stage.clientHeight); settled(); cutAt = ''; return; }
+    look.render({ dt, level: quality, wet: weather.wet, grey: weather.grey, night: roaming ? free.night : 0, cover: roaming ? free.cover : 0, mist: scene.fog.color, speed: mode === 'drive' ? Math.abs(me.v) : 0, cut: cutAt !== o.view + mode }); cutAt = o.view + mode;
+    if (o.view === 2 && mode !== 'home') {
+      if (!cockpit) cockpit = Cockpit();
+      const x = Math.abs(me.v) * 3.6 / me.cfg.top * me.cfg.gears, dv = dt > 0 ? (me.v - (me.was || 0)) / dt : 0; me.was = me.v;
+      cockpit.update(dt, { s: input.s, kmh: Math.abs(me.v) * 3.6, revs: .15 + .75 * (x % 1), side: -me.rate * me.v * .05, push: -dv * .04, night: roaming ? free.night : 0, wet: Math.max(weather.wet, weather.now.id === 'winter' ? .4 : 0) * (roaming ? 1 - free.cover : 1), broken: !!me.cracked, color: me.color, aspect: camera.aspect });
+      renderer.autoClear = false; renderer.clearDepth(); renderer.render(cockpit.scene, cockpit.camera); renderer.autoClear = true;
+    }
+    if (mode === 'drive' && now - adsAt > 200) { Ads.watch(camera, renderer.domElement.width, renderer.domElement.height, boardsHere(), clearTo, Math.min(.5, (now - adsAt) / 1000)); adsAt = now; if (now - adsKept > 15000) { adsKept = now; Ads.keep(); } }
+    if (mode === 'result' && now - creditAt > 200) { creditSeen(Math.min(.5, (now - creditAt) / 1000)); creditAt = now; }
+    if (mode === 'drive' || mode === 'count') Ads.tick(dt, boardsHere(), slow.k > .02 ? slow.p : null);
+    settled();
+  }
+  let onMap, adsAt = 0, adsKept = 0;
+  async function boot() {
+    const extra = fetch('cars.bin').then(r => Models.open(r)).then(b => { detailed = b && Models.readCars(b); }).catch(() => {}); // without it the simple cars are used
+    const homes = fetch('houses.bin').then(r => r.ok ? r.arrayBuffer() : null).then(b => { houses = b && Models.readCars(b, 'houses.bin'); }).catch(() => {});
+    zoo = fetch('animals.json').then(r => r.ok ? r.json() : null).catch(() => null);
+    geo = await (await fetch('geo.json')).json(); await extra; await homes;
+    track = Sim.track(geo.centre);
+    const xs = geo.centre.map(p => p[0]), zs = geo.centre.map(p => p[1]), x0 = Math.min(...xs), z1 = Math.max(...zs), k = 92 / Math.max(Math.max(...xs) - x0, z1 - Math.min(...zs));
+    onMap = (x, z) => [(4 + (x - x0) * k).toFixed(1), (4 + (z1 - z) * k).toFixed(1)];
+    $('road').setAttribute('d', 'M' + geo.centre.map(p => onMap(p[0], p[1]).join(' ')).join('L') + 'Z');
+    parents = { ...Billboards.PARENT, ...(o.parents || {}) }; await Ads.start(parents); setTimeout(() => Ads.refresh(), 9000); setTimeout(() => Ads.send(), 25000);
+    scene = new THREE.Scene(); scene.background = new THREE.Color(0x8fcdf4); scene.fog = new THREE.Fog(0xb4dcf5, 260, 1550);
+    hemi = new THREE.HemisphereLight(0xdff0ff, 0x8d9070, 2.1); scene.add(hemi); raceRoot = new THREE.Group(); scene.add(raceRoot);
+    sun = new THREE.DirectionalLight(0xfff0d8, 2.6); sun.castShadow = true; sun.shadow.mapSize.set(1024, 1024); sun.shadow.bias = -.0006;
+    Object.assign(sun.shadow.camera, { left: -28, right: 28, top: 28, bottom: -28, near: 1, far: 220 }); scene.add(sun, sun.target);
+    camera = new THREE.PerspectiveCamera(56, 1, .3, 3400);
+    renderer = new THREE.WebGLRenderer({ canvas: $('view'), antialias: true, powerPreference: 'high-performance' });
+    renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap; renderer.info.autoReset = false; look = Look(renderer, scene, camera); paint = look.surface.car();
+    { const c = document.createElement('canvas'); c.width = c.height = 64; const x = c.getContext('2d'), r = x.createRadialGradient(32, 32, 4, 32, 32, 32); r.addColorStop(0, '#000c'); r.addColorStop(.55, '#0008'); r.addColorStop(1, '#0000'); x.fillStyle = r; x.fillRect(0, 0, 64, 64); shadowy = new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 }); }
+    quality = o.gfx === 'low' ? 3 : o.gfx === 'high' ? 0 : Math.min(3, Math.max(0, o.level4 === undefined ? (window.DriveTV ? 3 : 2) : o.level4)); renderer.shadowMap.enabled = quality < 2; raceRoot.add(look.dome());
+    raceRoot.add(mesh(scenery(), false)); for (const m of Ads.build(raceAds(), look.surface.plain(), 400, 'race')) raceRoot.add(m);
+    // Roadside posts: things rushing past are what makes speed visible.
+    const spots = []; for (let i = 0; i < track.n; i += 2) { const a = track.at(i), b = track.at(i + 1), d = Math.hypot(b[0] - a[0], b[1] - a[1]); for (const q of [-8.6, 8.6]) spots.push([a[0] + (b[1] - a[1]) / d * q, a[1] - (b[0] - a[0]) / d * q]); }
+    for (const [w, h, y, c] of [[.16, 1, .5, 0xffffff], [.18, .22, .82, 0xd3222a]]) {
+      const P = new THREE.InstancedMesh(new THREE.BoxGeometry(w, h, w), new THREE.MeshLambertMaterial({ color: c }), spots.length), M4 = new THREE.Matrix4();
+      spots.forEach((p, i) => P.setMatrixAt(i, M4.makeTranslation(p[0], y, -p[1]))); P.frustumCulled = false; raceRoot.add(P);
+    }
+    weather = Seasons(scene); setSeason(o.season === 'auto' ? o.seasonNow : o.season, true);
+    size(); grid(true); mode = 'home'; levels(); if (o.who === undefined && !window.DriveTV) show('who');
+    $('drive').textContent = 'Yarışa başla'; $('drive').disabled = $('roam').disabled = false;
+    if (window.DriveTV) getRoom(); requestAnimationFrame(frame);
+  }
+  boot().catch(e => { $('hello').textContent = 'Oyun açılmadı: bu cihaz 3D göstərə bilmir və ya internet kəsildi. Səhifəni yenilə.'; $('drive').textContent = 'Açılmadı'; console.error(e); });
+}

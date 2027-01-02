@@ -1,0 +1,272 @@
+<!DOCTYPE html><html lang="az"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><script src="check.js"></script><script src="app.js"></script><link rel="stylesheet" href="app.css"></head><body>
+
+
+
+<meta charset="utf-8">
+<title>KuchaGo</title>
+<meta name="claude:search" content="A 3D driving game for a young child, in Azerbaijani, always played with the phone on its side. Tilting left and right steers, the car drives by itself, a brake button stops it and drives back, and one Turbo button gives a burst of speed; a touch wheel, pedals or arrow keys work where tilt does not. Races against 3 to 7 computer-driven cars, among them monster trucks, muscle cars and tuned cars, run at three difficulty levels on a mountain circuit. One phone can be the wheel and the remote control for the same page on a bigger screen. Free Drive roams an open world with a city, mountains, a beach, a forest and jump ramps, short road races, money boards hidden all over the world and shown on the map, tunnels and bridges, views from behind, close up and inside the car with hands on the wheel, crash damage that shows on the car, and a garage of cars to buy, from day to night and through four seasons with rain, falling leaves, blossom and snow, on two-way roads.">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+
+<style>
+:root{--t:env(safe-area-inset-top,0px);--r:env(safe-area-inset-right,0px);--b:env(safe-area-inset-bottom,0px);--l:env(safe-area-inset-left,0px);--sky:#8fcdf4;--ink:#10263b;--red:#d3222a;--sun:#ffc93c;--go:#24995a;--paper:#fff}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;margin:0;overflow:hidden}
+body{color-scheme:light;background:var(--sky);color:var(--ink);font:600 16px/1.45 Montserrat,"Segoe UI",Roboto,sans-serif;touch-action:none;user-select:none;-webkit-user-select:none}
+button{font:inherit;font-weight:800;border:0;border-radius:14px;min-height:48px;padding:10px 18px;background:#fff;color:var(--ink);cursor:pointer}
+button:focus-visible,input:focus-visible{outline:4px solid var(--sun);outline-offset:2px}
+[hidden]{display:none!important}
+#stage{position:fixed;inset:0;overflow:hidden;container-type:size}
+@media(orientation:portrait) and (pointer:coarse){#stage{inset:0 auto auto 100%;width:100vh;width:100dvh;height:100vw;transform:rotate(90deg);transform-origin:0 0;--l:env(safe-area-inset-top,0px);--t:env(safe-area-inset-right,0px);--r:env(safe-area-inset-bottom,0px);--b:env(safe-area-inset-left,0px)}}
+#view{position:absolute;inset:0;width:100%;height:100%;display:block}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+
+
+<div id="stage">
+<canvas id="view" aria-label="Oyun görüntüsü"></canvas>
+
+<style>
+#home{position:absolute;inset:0;display:flex;flex-direction:column;justify-content:space-between;gap:20px;padding:max(22px,var(--t)) max(20px,var(--r)) max(22px,var(--b)) max(20px,var(--l));overflow:auto;touch-action:auto}
+#home h1 b{color:var(--sun);font-weight:900}#home h1{margin:0;font-size:clamp(40px,11cqw,84px);line-height:.92;font-style:italic;font-weight:900;color:#fff;letter-spacing:-.03em;text-shadow:0 3px 0 var(--ink)}
+#home p{margin:8px 0 0;max-width:30em;background:#ffffffd9;padding:8px 12px;border-radius:10px;width:fit-content}
+#go{display:grid;gap:10px;width:min(100%,440px)}
+#drive{background:var(--red);color:#fff;font-size:22px;min-height:68px}
+#two{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px}
+#two button{line-height:1.2;font-size:15px}
+#home #sense{font-size:14px}#home #sense.ok{background:var(--go);color:#fff}
+#level{position:relative;height:14px;width:min(100%,260px);margin-top:8px;border-radius:7px;background:#10263bb3}#dot{position:absolute;top:-4px;width:22px;height:22px;margin-left:-11px;border-radius:50%;background:var(--sun);left:50%}
+#levels,#remLv,#qLv{grid-template-columns:repeat(4,minmax(0,1fr))}#qHow{grid-template-columns:1fr 1fr;margin-bottom:8px}#qLv{margin-bottom:8px}#qLv[hidden]{display:none}#qLv button{white-space:pre-line;font-size:14px;padding:6px 4px}#duoRow{display:grid;grid-template-columns:1fr 1fr;gap:10px}#duoRow:has(#realGo[hidden]){grid-template-columns:1fr}#realGo{background:#1f9bd1;color:#fff;font-size:17px;min-height:54px;padding:8px}#who .big3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:14px 0}#who .big3 button{display:grid;gap:4px;align-content:center;min-height:120px;background:#e3eef6;padding:10px 8px}#who .big3 b{font-size:20px;font-weight:900;font-style:italic}#who .big3 span{font-size:13px;font-weight:600;line-height:1.3}#who .big3 button[aria-pressed=true]{background:var(--sun)}#find{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px}#q{font:600 17px Montserrat,sans-serif;border:2px solid #10263b40;border-radius:14px;padding:10px 14px;min-height:52px;user-select:text;-webkit-user-select:text;width:100%}#qList,.many{display:grid;gap:8px;margin-top:10px}#places .many{grid-template-columns:repeat(3,minmax(0,1fr))}#qList button{text-align:left;background:#e3eef6;display:grid}#places .many button{background:#e3eef6;padding:8px 6px;font-size:14px;text-align:center;overflow-wrap:anywhere;min-height:48px}#places .many span{font-size:11.5px}#gateQ{font-size:30px;font-weight:900;text-align:center;margin:6px 0}#gateKeys{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:12px}#gateKeys button{background:#e3eef6;min-height:46px}#parentSet p{font-size:14px}#pBoards,#pSponsors,#pCount{grid-template-columns:1fr 1fr!important}#places .head{display:flex;align-items:center;justify-content:space-between;position:sticky;top:-20px;background:var(--paper);padding:8px 0;margin-top:-8px;z-index:1}#places .head button{background:#e3eef6;min-height:44px;padding:6px 18px;font-size:15px}#qList span{font-size:13px;font-weight:600}
+#levels button{white-space:pre-line;font-size:15px;line-height:1.25;background:#ffffffd9}#levels button::first-line{font-size:17px}#levels button[aria-pressed=true]{background:var(--sun)}
+#roam{background:var(--go);color:#fff;font-size:17px;min-height:54px}
+#fmap{display:none;top:max(12px,var(--t));left:max(12px,var(--l));width:104px;height:104px;border-radius:16px;border:3px solid #10263b}
+:is(.free,.real) #map{display:none}:is(.free,.real) #fmap{display:block}
+#bmap{display:none;width:100%;border-radius:14px;margin:4px 0 12px}:is(.free,.real) #bmap{display:block}
+:is(.free,.real) #paused{width:min(100%,680px);display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 18px;align-content:start}:is(.free,.real) #paused[hidden]{display:none}:is(.free,.real) #paused #bmap{grid-row:1/6;width:min(46cqw,76cqh);margin:0}:is(.free,.real) #paused p{font-size:13px;margin:0 0 6px}:is(.free,.real) #paused .row{display:grid;grid-template-columns:1fr 1fr;margin-top:8px}
+.legend,#toGarage{display:none}:is(.free,.real) .legend,:is(.free,.real) #toGarage{display:inline}
+#seasons{grid-template-columns:repeat(4,minmax(0,1fr)) 1.7fr;gap:6px;margin-top:8px}#seasons button{min-height:44px;font-size:13px}:is(.free,.real) #paused .row{grid-template-columns:repeat(3,minmax(0,1fr))!important}:is(.free,.real) #paused .row button{padding:8px 4px;font-size:14px}:is(.free,.real) #paused #resume{min-height:50px}
+#cash{color:#ffe08a;font-size:.9em;margin-left:10px;white-space:nowrap}
+#garage.sheet{inset:0;width:100%;max-height:none;height:100%;border-radius:0;padding:0;background:none;box-shadow:none;overflow:hidden;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+#show{position:relative;display:flex;flex-direction:column;justify-content:space-between;padding:max(12px,var(--t)) 12px max(12px,var(--b)) max(16px,var(--l));color:#fff}#show h2{font-size:24px;text-shadow:0 1px 4px #10263b}
+#show .turn{position:absolute;top:24cqh;width:46px;min-height:58px;padding:0;font-size:34px;line-height:1;background:#10263b99;color:#fff}#carL{left:max(12px,var(--l))}#carR{right:12px}
+#card{background:#10263bd9;border-radius:18px;padding:10px 14px 12px}#cName{font-size:24px;font-weight:900;font-style:italic;line-height:1.1}#garage #deal{margin:2px 0 8px;font-size:13px;line-height:1.3;min-height:34px}
+#bars{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;font-size:12px;line-height:1.3}#bars i{display:block;height:7px;border-radius:4px;background:#ffffff33;overflow:hidden;margin-top:3px}#bars i b{display:block;height:100%;border-radius:4px;background:var(--sun)}
+#paints{display:grid;grid-template-columns:repeat(11,minmax(0,1fr));gap:5px;margin-top:10px}#paints button{padding:0;min-height:30px;border-radius:9px;border:2px solid #ffffff80}#paints button[aria-pressed=true]{outline:3px solid var(--sun);outline-offset:1px}#paints button:disabled{opacity:.3}
+#garage .row{margin-top:10px}#garage .row button{min-height:48px;padding:6px 8px;font-size:16px;line-height:1.15}#carGo{background:var(--go)!important;color:#fff}#carGo:disabled{background:#ffffff26!important;color:#ffffffcc}
+#lot{overflow:auto;touch-action:pan-y;overscroll-behavior:contain;background:var(--paper);padding:max(12px,var(--t)) max(14px,var(--r)) max(16px,var(--b)) 14px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;align-content:start;grid-auto-rows:max-content}
+#lot h3{grid-column:1/-1;margin:8px 0 0;font-size:15px}#lot h3:first-child{margin-top:0}
+#lot button,#pickCar{display:flex;flex-direction:column;align-items:stretch;height:auto;padding:4px 4px 6px;background:#e3eef6;border-radius:14px;line-height:1.2;text-align:center}#lot button[aria-pressed=true]{background:var(--sun)}
+.pic{display:block;flex:none;margin-bottom:3px;border-radius:10px;width:100%;aspect-ratio:16/9;background:url(cars.webp) 0 0/600% auto no-repeat}#lot b{font-size:13px;font-weight:800;text-align:center}#lot span{font-size:12px;font-weight:600}#lot .own span{color:#14713f}#lot button[aria-pressed=true] span{color:var(--ink)}
+#pickCar{flex-direction:row;align-items:center;gap:12px;width:100%}#pickCar .pic{width:120px;margin:0}
+@container (max-width:560px){.free #paused{display:block}:is(.free,.real) #paused #bmap{width:100%}}
+.real #toGarage,.real .legend{display:none!important}.real #paused .row{grid-template-columns:1fr 1fr!important}
+#allow{background:var(--sun)}
+@container (max-height:500px){#home{flex-direction:row;align-items:flex-end}#home h1{font-size:44px}#home{gap:8px}#drive{min-height:54px}}
+</style>
+<main id="home">
+  <div><h1>KUCHA<b>GO</b></h1><p id="hello">Telefonu yanüstə tut. Maşın özü gedir. Sağa-sola əy: dönür. Əyləc düyməsi dayandırır, basıb saxlasan geri gedir.</p><p id="sense" role="status">Sensor yoxlanır…</p><div id="level" hidden aria-hidden="true"><i id="dot"></i></div></div>
+  <div id="go">
+    <div class="pick" id="levels" role="group" aria-label="Çətinlik"></div>
+    <button id="drive" disabled>Yüklənir…</button>
+    <div id="duoRow"><button id="roam" disabled>Sərbəst gəzinti</button><button id="realGo" hidden>Real küçələr</button></div>
+    <button id="allow" hidden>Sensora icazə ver</button>
+    <div id="two"><button id="openGarage">Qaraj</button><button id="openSet">Ayarlar</button><button id="openWho">Sürücü</button><button id="openDuo">İki cihaz</button></div>
+  </div>
+</main>
+
+<style>
+#hud{position:absolute;inset:0;pointer-events:none}
+#hud>*{position:absolute}
+#dial{min-width:112px;top:max(12px,var(--t));right:max(12px,var(--r));background:#10263bd9;color:#fff;border-radius:16px;padding:6px 12px 7px;text-align:right;opacity:.92}
+#kmh{font-size:34px;line-height:1;font-weight:900;font-style:italic;font-variant-numeric:tabular-nums}
+#dial small{font-size:12px}#gear{color:var(--sun)}
+#map{top:max(12px,var(--t));left:max(12px,var(--l));width:104px;height:104px;background:#10263bb3;border-radius:16px;padding:8px}
+#lap{top:calc(max(12px,var(--t)) + 4px);left:50%;transform:translateX(-50%);font-weight:800;color:#fff;text-shadow:0 1px 4px #10263b;text-align:center;font-variant-numeric:tabular-nums;white-space:nowrap}
+#big{top:27%;left:0;right:0;text-align:center;font:italic 900 clamp(34px,10cqw,84px)/1.05 Montserrat,sans-serif;color:#fff;text-shadow:0 4px 0 #10263b;padding:0 16px}
+#big{white-space:pre-line}
+#big.bar{top:max(12px,var(--t));left:calc(max(12px,var(--l)) + 290px);right:calc(max(12px,var(--r)) + 134px);width:fit-content;max-width:calc(100% - var(--l) - var(--r) - 448px);margin:0 auto;padding:6px 14px;border-radius:12px;background:#10263bcc;font:800 15px/1.25 Montserrat,sans-serif;text-shadow:none;text-wrap:balance}#big.bar:empty{display:none}
+@container (max-width:640px){#big.bar{left:12px;right:12px;top:calc(max(12px,var(--t)) + 176px);max-width:none}}
+#menu{top:max(12px,var(--t));left:calc(max(12px,var(--l)) + 114px);pointer-events:auto;width:48px;padding:0;background:#ffffffb3}
+#place{top:max(12px,var(--t));left:calc(max(12px,var(--l)) + 172px);color:#fff;font:italic 900 40px/48px Montserrat,sans-serif;text-shadow:0 3px 0 #10263b;white-space:nowrap}#place small{font-size:20px}#place.cash{font-size:20px;line-height:48px}
+#view4{top:calc(max(12px,var(--t)) + 114px);left:max(12px,var(--l));width:48px;height:48px;padding:0;display:grid;place-items:center;background:#ffffffb3;pointer-events:auto}
+#fix{top:calc(max(12px,var(--t)) + 60px);left:calc(max(12px,var(--l)) + 114px);width:100px;height:9px;border-radius:6px;background:#10263bd9;overflow:hidden;border:2px solid #10263b}#stage:not(.free,.real) #fix{display:none}#fix i{display:block;height:100%;background:linear-gradient(90deg,#ff5a4f,#ffc93c)}
+#menu::before{content:"";display:block;width:14px;height:16px;margin:auto;border:solid var(--ink);border-width:0 5px}
+#gauge{top:max(12px,var(--t));right:calc(max(12px,var(--r)) + 120px);width:8px;height:62px;border-radius:6px;background:#10263bd9;overflow:hidden}
+#push{position:absolute;left:0;right:0;top:0;height:50%;transform-origin:bottom;transform:scaleY(0)}
+#pad{left:0;right:0;bottom:0;height:min(58%,300px);display:flex;justify-content:space-between;align-items:flex-end;gap:12px;padding:0 max(18px,var(--r)) max(16px,var(--b)) max(18px,var(--l))}
+#pad>*{touch-action:none;pointer-events:auto}
+#wheel{height:min(100%,40cqw);aspect-ratio:1;flex:none;cursor:grab}
+#pedals{display:flex;align-items:flex-end;gap:10px;height:min(100%,190px)}
+.pedal{width:92px;height:78%;border-radius:18px;color:#fff;font-size:17px;padding:14px 4px;border:3px solid #ffffffb3}
+#gas{background:var(--go);height:100%}#brake{background:var(--red)}
+.pedal.on{filter:brightness(1.35);transform:translateY(4px)}
+#turbo{--c:1;width:104px;height:104px;flex:none;border-radius:50%;padding:0;margin-left:auto;color:var(--ink);font:italic 900 19px Montserrat,sans-serif;border:5px solid #fff;background:conic-gradient(var(--sun) calc(var(--c)*360deg),#ffffff60 0);opacity:.6;touch-action:none}
+#turbo.full{opacity:.9;box-shadow:0 0 0 4px #ffc93c80}#turbo.on{background:var(--red);color:#fff;transform:scale(1.08)}
+.tilt #wheel,.tilt.auto #gas{display:none}
+#stage.tilt:not(.auto) #gas{position:absolute;right:max(16px,var(--r));bottom:max(14px,var(--b));width:122px;height:122px;border-radius:50%;padding:0;border:5px solid #fff;font:italic 900 20px Montserrat,sans-serif;opacity:.85}#stage.tilt:not(.auto) #turbo{position:absolute;right:max(24px,var(--r));bottom:calc(max(14px,var(--b)) + 132px);width:84px;height:84px;font-size:15px}
+.tilt #pedals{order:-1}#stage.auto #brake,.tilt #brake{width:92px;height:92px;border-radius:50%;padding:0;border:5px solid #fff;font:italic 900 16px Montserrat,sans-serif;opacity:.8}#brake.back{background:#fff;color:var(--ink);border-color:var(--red);opacity:.95}
+#stage.auto #gas,#stage.auto #gauge{display:none}
+#stage:not(.tilt) #turbo{width:92px;height:92px;font-size:17px;border-width:5px}
+body.tv #pad,body.tv #gauge{display:none}
+body.phone{background:var(--ink)}
+body.phone #view,body.phone #map,body.phone #lap{display:none}
+body.phone #menu{left:max(12px,var(--l))}
+#bigwheel{display:none}
+body.phone #stage{background:radial-gradient(120% 100% at 50% 110%,#27435f,#10263b 62%)}
+body.phone .tilt #pad{height:100%;pointer-events:none;display:block;padding:0}body.phone .tilt #pedals{position:static;pointer-events:none;height:auto}body.phone .tilt #pedals #brake{pointer-events:auto}body.phone #menu,body.phone #view4{z-index:3}
+body.phone .tilt #bigwheel{display:block;position:absolute;left:50%;top:50%;width:min(94cqh,50cqw);height:min(94cqh,50cqw);transform:translate(-50%,-50%);pointer-events:none}
+body.phone .tilt #turbo{position:absolute;right:max(16px,var(--r));bottom:max(14px,var(--b));width:min(52cqh,23cqw);height:min(52cqh,23cqw);font-size:min(9cqh,4.4cqw);margin:0}
+body.phone #stage.tilt #brake{position:absolute;left:max(16px,var(--l));bottom:max(14px,var(--b));width:min(46cqh,21cqw);height:min(46cqh,21cqw);font-size:min(7.4cqh,3.6cqw)}
+body.phone .tilt #big{top:max(12px,var(--t));font-size:24px;z-index:2}
+body.phone #stage.tilt:not(.auto) #gas{pointer-events:auto;width:min(50cqh,23cqw);height:min(50cqh,23cqw);font-size:min(8.5cqh,4cqw)}body.phone #stage.tilt:not(.auto) #turbo{bottom:calc(min(50cqh,23cqw) + 26px);width:min(25cqh,13cqw);height:min(25cqh,13cqw);font-size:min(5cqh,2.5cqw)}
+#remote{inset:0;width:100%;max-height:none;border-radius:0;background:radial-gradient(120% 100% at 50% 110%,#27435f,#10263b 62%);color:#fff;display:grid;align-content:center;justify-items:center;padding-top:max(16px,var(--t))}#remote[hidden]{display:none}
+#remote>div{width:min(100%,620px);display:grid;gap:12px}#remote>div[hidden]{display:none}#remote h2{font-size:28px;margin:0;color:#ffc93c}#remote button{min-height:64px;font-size:19px}#remote .pick button{white-space:pre-line;font-size:15px;color:var(--ink)}#remote .green{background:var(--go);color:#fff}#remote .plain{background:#ffffff1f;color:#fff;min-height:52px;font-size:16px}#remote .two{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+@container (max-width:560px){#wheel{height:min(100%,34cqw)}.pedal{width:62px;font-size:14px}#pad{gap:6px}}
+@container (max-height:500px){#lap{left:auto;right:max(16px,var(--r));transform:none;font-size:14px;top:calc(max(12px,var(--t)) + 72px)}}
+</style>
+<section id="hud" hidden>
+  <div id="lap"></div>
+  <svg id="map" viewBox="0 0 100 100" aria-hidden="true"><path id="road" fill="none" stroke="#fff" stroke-width="5" stroke-linejoin="round"/><g id="dots"></g></svg>
+  <canvas id="fmap" width="208" height="208" aria-hidden="true"></canvas>
+  <div id="dial"><div id="kmh">0</div><small>km/saat <b id="gear">D1</b></small></div>
+  <div id="gauge" aria-hidden="true"><div id="push"></div></div>
+  <div id="place" hidden><span>1</span><small>/5</small></div>
+  <button id="menu" aria-label="Fasilə"></button>
+  <button id="view4" hidden aria-label="Kameranı dəyiş"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round"><path d="M3 8h4l2-3h6l2 3h4v11H3z"/><circle cx="12" cy="13" r="3.6"/></svg></button>
+  <div id="fix" hidden role="img" aria-label="Maşının vəziyyəti"><i></i></div>
+  <div id="big" role="status"></div>
+  <div id="pad">
+    <svg id="wheel" viewBox="-100 -100 200 200" role="slider" aria-label="Sükan" aria-valuemin="-100" aria-valuemax="100" aria-valuenow="0" tabindex="0">
+      <circle r="98" fill="#10263b80"/>
+      <g id="rim"><circle r="80" fill="none" stroke="#17202a" stroke-width="24"/><circle r="80" fill="none" stroke="#39485a" stroke-width="6" stroke-dasharray="150 101" stroke-dashoffset="-50"/>
+      <path d="M-74 4C-40-10 40-10 74 4L70 22C40 12 22 20 14 74L-14 74C-22 20-40 12-70 22Z" fill="#2b3949"/><circle r="22" fill="#ffc93c"/><path d="M-7-92H7V-68H-7Z" fill="#d3222a"/></g>
+    </svg>
+    <svg id="bigwheel" viewBox="-100 -100 200 200" aria-hidden="true">
+      <defs><linearGradient id="bwA" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4b5a69"/><stop offset=".35" stop-color="#1c252e"/><stop offset="1" stop-color="#0b1015"/></linearGradient><linearGradient id="bwB" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5c6b7a"/><stop offset="1" stop-color="#212c37"/></linearGradient><radialGradient id="bwC" cx=".4" cy=".3" r=".9"><stop offset="0" stop-color="#3d4a57"/><stop offset="1" stop-color="#10171e"/></radialGradient></defs>
+      <g id="bigTurn"><circle r="83" fill="none" stroke="#00000059" stroke-width="28"/>
+        <path d="M-78-9C-52-22-32-24-20-22H20C32-24 52-22 78-9L79 12C58 8 42 13 32 24L17 77Q0 82-17 77L-32 24C-42 13-58 8-79 12Z" fill="url(#bwB)" stroke="#0b1015" stroke-width="1.5"/>
+        <path d="M-10 34H10L6 70H-6Z" fill="#0f161d"/><path d="M-72-3C-58-10-46-13-36-13L-34 6C-46 4-58 4-72 6Z M72-3C58-10 46-13 36-13L34 6C46 4 58 4 72 6Z" fill="#131b23"/>
+        <circle r="83" fill="none" stroke="url(#bwA)" stroke-width="22"/><circle r="93" fill="none" stroke="#6b7a89" stroke-width="1.2" opacity=".5"/><circle r="73.5" fill="none" stroke="#d3222a" stroke-width="1.3" stroke-dasharray="3 2.4"/>
+        <path d="M-82.5 9.500A83 83 0 0 0-66 50.300" fill="none" stroke="#2f3b47" stroke-width="22"/><path d="M82.500 9.500A83 83 0 0 1 66 50.300" fill="none" stroke="#2f3b47" stroke-width="22"/>
+        <path d="M-7.500-93.600H7.500V-72.400H-7.500Z" fill="#ffc93c"/>
+        <circle r="30" fill="url(#bwC)" stroke="#6b7a89" stroke-width="1.500"/><circle r="24" fill="none" stroke="#ffc93c" stroke-width="1.600"/><text y="8" text-anchor="middle" font-family="Montserrat,sans-serif" font-weight="900" font-style="italic" font-size="23" fill="#fff">KG</text>
+        <g id="lamps"><circle cx="-34" cy="-43" r="3.400"/><circle cx="-26" cy="-48" r="3.400"/><circle cx="-17.500" cy="-51.500" r="3.400"/><circle cx="-8.800" cy="-53.500" r="3.400"/><circle cx="0" cy="-54" r="3.400"/><circle cx="8.800" cy="-53.500" r="3.400"/><circle cx="17.500" cy="-51.500" r="3.400"/><circle cx="26" cy="-48" r="3.400"/><circle cx="34" cy="-43" r="3.400"/></g>
+        <circle cx="-55" cy="-3" r="4.500" fill="#24995a"/><circle cx="55" cy="-3" r="4.500" fill="#1f9bd1"/></g>
+    </svg>
+    <button id="turbo">Turbo</button>
+    <div id="pedals"><button id="brake" class="pedal">Əyləc</button><button id="gas" class="pedal">Qaz</button></div>
+  </div>
+</section>
+
+<style>
+.sheet{position:absolute;inset:auto 0 0 0;margin:0 auto;width:min(100%,560px);max-height:92%;overflow:auto;background:var(--paper);border-radius:22px 22px 0 0;padding:20px max(18px,var(--r)) max(20px,var(--b)) max(18px,var(--l));touch-action:auto;box-shadow:0 -6px 30px #10263b55}
+.sheet h2{margin:0 0 4px;font-size:26px;line-height:1.1;font-weight:900;font-style:italic}
+.sheet p{margin:4px 0 12px}
+.sheet h3{margin:20px 0 6px;font-size:17px}
+.nums{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px 8px;margin:14px 0}
+.nums b{display:block;font-size:24px;line-height:1.1;font-weight:900;font-variant-numeric:tabular-nums}.nums span{font-size:13px;line-height:1.25;display:block}
+.pick{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.pick button{background:#e3eef6;padding:8px 6px;font-size:14px;line-height:1.2}.pick button[aria-pressed=true]{background:var(--sun)}
+.wide{width:100%;background:var(--red);color:#fff;min-height:58px}
+.row{display:flex;gap:10px;margin-top:18px}.row button{flex:1;background:#e3eef6}.row .main{background:var(--red);color:#fff}
+.set{display:grid;grid-template-columns:1fr auto;gap:0 10px;padding:8px 0}.set input{grid-column:1/-1;width:100%;height:36px;margin:0;accent-color:var(--red);touch-action:none}.set output{font-weight:800}
+.tick{display:flex;gap:12px;align-items:center;min-height:46px}.tick input{width:24px;height:24px;accent-color:var(--red)}
+#stand{list-style:none;margin:0;padding:0}#stand li{display:grid;grid-template-columns:18px minmax(0,1fr) auto minmax(84px,auto);gap:10px;align-items:center;padding:7px 10px;border-radius:10px}#stand li.me{background:var(--sun)}#stand i{width:18px;height:18px;border-radius:50%;border:2px solid #10263b}#stand small{font-size:13px}#stand b{text-align:right;font-variant-numeric:tabular-nums;font-size:14px}
+#credit{display:flex;gap:14px;align-items:center;margin:14px 0 4px;padding:10px;border:1px solid #cfdce6;border-radius:12px;pointer-events:none}#credit[hidden]{display:none}#creditPic{flex:none}#credit canvas{display:block;width:144px;height:72px;border-radius:6px}#rn.four{grid-template-columns:repeat(4,minmax(0,1fr))}#rn.four b{font-size:20px}#creditMark{display:block;font-size:12px;letter-spacing:.06em}#creditText{font-size:14px;line-height:1.3}
+#runs{padding:0;margin:0;list-style:none;font-size:14px}#runs li{display:flex;justify-content:space-between;gap:8px;padding:8px 0;border-top:1px solid #cfdce6}
+</style>
+<section id="duo" class="sheet" hidden aria-label="İki cihazla oyna">
+  <h2>İki cihazla oyna</h2><p>Bu səhifəni eyni claude.ai hesabı ilə hər iki cihazda aç. Əvvəl televizorda, sonra telefonda düyməni bas.</p>
+  <h3>Bu cihaz televizordur</h3><button id="beScreen" class="wide">TV: sərbəst gəzinti</button><button id="beScreen2" class="wide" style="margin-top:10px;background:var(--ink)">TV: yarış</button><h3>Bu cihaz telefondur</h3>
+  <div class="row"><button id="beWheel">Telefon: sükan olsun</button><button id="closeDuo">Geri</button></div>
+</section>
+<section id="paused" class="sheet" hidden aria-label="Fasilə">
+  <h2>Fasilə</h2><canvas id="bmap" width="640" height="640" aria-label="Dünyanın xəritəsi: çəhrayı pul lövhəsi, narıncı yarış, yaşıl təmir, qırmızı tramplin, mavi sürət kamerası"></canvas><p><span class="legend">Çəhrayı: pul. Narıncı: yarış. Yaşıl: təmir. Xəritəyə toxunsan, yaxınlaşır.</span> Davam edəndə telefonu necə tutursansa, o vəziyyət “düz” sayılır.</p>
+  <button id="resume" class="wide">Davam et</button>
+  <div id="seasons" class="pick" role="group" aria-label="Fəsil"></div>
+  <div class="row"><button id="toGarage">Qaraj</button><button id="back">Yola qaytar</button><button id="leave">Əsas menyu</button></div>
+</section>
+<section id="remote" class="sheet" hidden aria-label="Televizorun pultu">
+  <div data-at="home" hidden><h2>TV-də nə oynayaq?</h2><div class="pick" id="remLv" role="group" aria-label="Çətinlik"></div><button class="wide" data-do="race">Yarışa başla</button><div class="two"><button class="green" data-do="free">Sərbəst gəzinti</button><button data-do="real" style="background:#1f9bd1;color:#fff">Real küçələr</button></div><div class="two"><button class="plain" data-do="garage">Maşın seç</button><button class="plain" data-do="alone" data-back>Telefonda tək oyna</button></div></div>
+  <div data-at="garage" hidden><h2>Maşını seç</h2><p style="color:#fff;margin:0">Şəkillər televizordadır.</p><div class="two"><button class="plain" data-do="carL" style="font-size:34px">‹</button><button class="plain" data-do="carR" style="font-size:34px">›</button></div><button class="green" data-do="carGo">Al</button><button class="wide" data-do="carDone" data-back>Hazırdır</button></div>
+  <div data-at="pause" hidden><h2>Fasilə</h2><button class="wide" data-do="resume" data-back>Davam et</button><div class="two"><button class="plain" data-do="road">Yola qaytar</button><button class="plain" data-do="home">Əsas menyu</button></div></div>
+  <div data-at="result" hidden><h2>Yarış bitdi!</h2><button class="wide" data-do="again">Yenə yarış</button><button class="plain" data-do="home" data-back>Əsas menyu</button></div>
+</section>
+<section id="who" class="sheet" hidden aria-label="Kim sürür?">
+  <h2>Kim sürür?</h2><p>Sonra istənilən vaxt dəyişmək olar.</p>
+  <div class="big3" id="whoList"></div>
+  <div class="row"><button id="closeWho" class="main">Hazırdır</button></div>
+</section>
+<section id="places" class="sheet" hidden aria-label="Real küçələr">
+  <div class="head"><h2>Real küçələr</h2><button id="closePlaces">Geri</button></div><p>Kəndini, şəhərini və ya küçəni seç, orada sür. Xəritə sürdükcə davam edir. İnternet lazımdır.</p>
+  <div class="pick" id="qHow" role="group" aria-label="Gəzinti və ya yarış"></div><div class="pick" id="qLv" role="group" aria-label="Çətinlik" hidden></div>
+  <form id="find"><input id="q" type="search" enterkeyhint="search" autocomplete="off" maxlength="90" placeholder="Məsələn: Novxanı"><button style="background:var(--sun)">Axtar</button></form>
+  <p id="qMsg" role="status" style="margin:8px 0 0"></p><div id="qList"></div>
+  <h3 id="qOldT">Son yerlər</h3><div id="qOld" class="many"></div>
+  <h3>Bakı kəndləri və qəsəbələri</h3><div id="qBaku" class="many"></div>
+  <h3>Rayonlar və şəhərlər</h3><p style="margin:0;font-size:14px">Rayonu seç: ətrafındakı kəndlərin siyahısı açılır.</p><div id="qTowns" class="many"></div>
+  <h3>Dünya</h3><div id="qWorld" class="many"></div>
+  <p style="font-size:12px;margin:14px 0 0">Xəritə: © OpenStreetMap iştirakçıları (ODbL), OpenMapTiles, OpenFreeMap. Yüksəkliklər: Mapzen Terrain Tiles; SRTM və GMTED2010, U.S. Geological Survey. Bəzi kəndlərin evləri xəritədə yoxdur: orada evlər təxminidir. Yazdığın ünvan axtarış üçün OpenStreetMap-a (Nominatim) göndərilir.</p>
+</section>
+<section id="garage" class="sheet" hidden aria-label="Qaraj">
+  <div id="show"><h2>Qaraj <span id="cash"></span></h2>
+    <button id="carL" class="turn" aria-label="Əvvəlki maşın">‹</button><button id="carR" class="turn" aria-label="Növbəti maşın">›</button>
+    <div id="card"><div id="cName"></div><p id="deal" role="status"></p><div id="bars"></div><div id="paints" role="group" aria-label="Rəng: 2 000 $"></div>
+      <div class="row"><button id="carGo"></button><button id="closeGarage" class="main">Hazırdır</button></div></div></div>
+  <div id="lot" role="group" aria-label="Maşınlar"></div>
+</section>
+<section id="result" class="sheet" hidden aria-label="Yarışın nəticəsi">
+  <h2 id="rt">Yarış bitdi!</h2><p id="rs"></p>
+  <ol id="stand"></ol>
+  <div class="nums" id="rn"></div>
+  <div hidden><h3>Sükan necə idi?</h3><div class="pick" id="f1"></div>
+  <h3>Sürət necə idi?</h3><div class="pick" id="f2"></div>
+  <h3>Oyun necə idi?</h3><div class="pick" id="f3"></div></div>
+  <p id="saved" style="margin-top:14px"></p>
+  <div id="credit" hidden><div id="creditPic"></div><div><b id="creditMark"></b><span id="creditText"></span></div></div>
+  <div class="row"><button id="toHome">Əsas menyu</button><button id="tune">Ayarla</button><button id="again" class="main">Yenə yarış</button></div>
+</section>
+<section id="parents" class="sheet" hidden aria-label="Valideynlər üçün">
+  <div id="gate"><h2>Valideynlər üçün</h2><p>Bura böyüklər üçündür. Davam etmək üçün hesabla:</p><p id="gateQ"></p><div id="gateKeys"></div><div class="row"><button id="gateBack">Geri</button></div></div>
+  <div id="parentSet" hidden><h2>Reklam lövhələri</h2><p id="pState"></p>
+  <h3>Lövhələr</h3><p>“Nümunə” yazılan lövhələr uydurmadır, qalanları oyunun öz lövhələridir. Sponsor olsa, lövhənin üstündə REKLAM yazılır.</p><div class="pick" id="pBoards"></div>
+  <h3>Sponsor lövhələri</h3><div class="pick" id="pSponsors"></div>
+  <h3>Lövhə yanında ağır çəkim</h3><p>Maşın lövhənin yanından yavaş çəkilişlə keçir. “Hərdən”: 100 saniyədə ən çoxu bir dəfə. Əyləc, sərt dönmə və Turbo onu dərhal bitirir. Sponsor lövhələrində işləmir.</p><div class="pick" id="pSlow"></div>
+  <h3>Lövhələrin görünməsini say</h3><p id="pSum"></p><div class="pick" id="pCount"></div><button id="pClear" style="margin-top:8px">Sayğacı sil</button>
+  <h3>Cəmləri hesabat serverinə göndər</h3><p>Açıq olsa, həftədə ən çoxu bir dəfə yalnız “hansı lövhə, hansı növ yerdə, neçə dəfə göründü” cəmləri gedir. Ad, cihaz nömrəsi, yer və oynama vaxtı getmir. <span id="pShareNow"></span></p><div class="pick" id="pShare"></div>
+  <h3>Məxfilik</h3><p>Oyun ad, yaş, yer, reklam nömrəsi və oynama tarixçəsi toplamır və reklamı oyunçuya görə seçmir. Lövhələrə klikləmək olmur, səs və yanıb-sönmə yoxdur. Ekran lövhələrdə şəkil 14 saniyədən bir yavaşca dəyişir. İnternetdən yalnız yoxlanmış lövhələrin siyahısı endirilir.</p>
+  <div class="row"><button id="closeParents" class="main">Hazırdır</button></div></div>
+</section>
+<section id="settings" class="sheet" hidden aria-label="Ayarlar">
+  <h2>Ayarlar</h2><p>Dəyişiklik dərhal işləyir və növbəti ölçmə ilə birlikdə yazılır.</p>
+  <div class="pick" id="preset"></div>
+  <h3>Maşın</h3><button id="pickCar"><i class="pic" id="pickPic"></i><span id="pickName"></span></button>
+  <h3>Qrafika</h3><div class="pick" id="gfx"></div>
+  <div id="sl"></div>
+  <label class="tick"><input type="checkbox" id="auto">Avtomatik qaz: maşın özü gedir</label>
+  <label class="tick"><input type="checkbox" id="inv">Sükanı tərsinə çevir</label>
+  <label class="tick"><input type="checkbox" id="sound">Mühərrik səsi</label>
+  <h3>Valideynlər üçün</h3><button id="openParents">Reklam lövhələri və məxfilik</button>
+  <h3>Son ölçmələr</h3><ul id="runs"></ul>
+  <div class="row"><button id="closeSet" class="main">Hazırdır</button></div>
+</section>
+
+</div>
+<script src="three.min.js"></script>
+<script src="sim.js"></script>
+<script src="world.js"></script>
+<script src="models.js"></script>
+<script src="nature.js"></script>
+<script src="look.js"></script>
+<script src="seasons.js"></script>
+<script src="billboards.js"></script>
+<script src="ads.js"></script>
+<script src="free.js"></script>
+<script src="map.js"></script>
+<script src="places.js"></script>
+<script src="town.js"></script>
+<script src="real.js"></script>
+<script src="cockpit.js"></script>
+<script src="game.js"></script>
+
+
+</body></html>
