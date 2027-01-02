@@ -79,7 +79,17 @@
     /** The picture that suits place p best, [campaign, asset], or null. out: boards that stand; S: pictures of this street. */
     best(p, now, out, S, used) {
       let best = null, high = -1e9; for (const c of this.campaigns) { if (!this.allowed(c, now) || !this.fits(c, p) || c.kind !== 'house' && (used.get(c.id) || 0) >= c.perSession) continue;
-          let near = 1e9; for (const o of out) if (all(o).some(q => q.campaign === c)) near = Math.min(near, Math.hypot(o.x - p.x, o.z - p.z)); if (near < c.minMetres) continue; for (const a of c.assets) { if (S && S.has(a.id)) continue; let same = 1e9, count = 0; for (const o of out) if (all(o).some(q => q.asset.id === a.id)) { same = Math.min(same, Math.hypot(o.x - p.x, o.z - p.z)); count++; } if (same < c.minMetres) continue; const v = c.weight * (.6 + .8 * this.random()) - count * 1.4 + Math.min(1, same / 3000) + (c.terrain.includes('*') ? 0 : .8); if (v > high) { high = v; best = [c, a]; } } }
+          let near = 1e9; for (const o of out) if (all(o).some(q => q.campaign === c)) near = Math.min(near, Math.hypot(o.x - p.x, o.z - p.z)); if (near < c.minMetres) continue; for (const a of c.assets) { if (S && S.has(a.id)) continue; let same = 1e9, count = 0; for (const o of out) if (all(o).some(q => q.asset.id === a.id)) { same = Math.min(same, Math.hypot(o.x - p.x, o.z - p.z)); count++; } if (same < c.minMetres) continue; const v = c.weight * (.6 + .8 * this.random()) - count * 1.4 + Math.min(1, same / 3000) + (c.terrain.includes('*') ? 0 : .8) + this.due(c); if (v > high) { high = v; best = [c, a]; } } }
+      return best;
+    }
+    /** How long a campaign has waited for its turn on this device, -1.5..1.5: whoever was driven past less often comes first. turns: campaign → passes, kept on the device only. */
+    due(c) { const t = this.turns || {}, l = this.campaigns, own = (t[c.id] || 0) / c.weight, mean = l.reduce((s, q) => s + (t[q.id] || 0) / q.weight, 0) / (l.length || 1); return Math.max(-1.5, Math.min(1.5, (mean - own) * .5)); }
+    /** The player has driven past p: counts it and looks for the picture whose turn it is now, {campaign, asset}, or null = the old one stays. The rules of assign hold: street, distance, number of boards. */
+    next(p, now, out) {
+      const t = this.turns || (this.turns = {}); t[p.campaign.id] = (t[p.campaign.id] || 0) + 1; const rest = out.filter(o => o !== p && o.asset), S = new Set([p.asset.id]), used = new Map();
+      for (const o of rest) for (const q of all(o)) { if (o.street === p.street) S.add(q.asset.id); used.set(q.campaign.id, (used.get(q.campaign.id) || 0) + 1); } for (const q of p.list || []) S.add(q.asset.id);
+      let best = null, low = 1e9; for (const c of this.campaigns) { if (!this.allowed(c, now) || !this.fits(c, p) || c.kind !== 'house' && (used.get(c.id) || 0) >= c.perSession || rest.some(o => all(o).some(q => q.campaign === c) && Math.hypot(o.x - p.x, o.z - p.z) < c.minMetres)) continue;
+        for (const a of c.assets) { if (S.has(a.id)) continue; const v = (t[c.id] || 0) / c.weight + (c === p.campaign ? .6 : 0) + this.random() * .5 - (c.terrain.includes('*') ? 0 : .2); if (v < low) { low = v; best = { campaign: c, asset: a }; } } }
       return best;
     }
     /** One picture for a place that is not in the world, such as the page with the result. last: not this one again. */
